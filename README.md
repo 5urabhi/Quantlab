@@ -112,8 +112,9 @@ Read this at the beginning of every task. Update this same checklist on each evi
 - [x] Implement V3 larger factorized movement/sign model, two attention/GRU/Transformer layers, completed intraday blocks and 60 prior-session sequence, instrument-specific pretraining, primary underlying-only lane and separate options ablation, matched V2/V3 journal comparison. Implement separate GPU OptionDynamics premium and IV research. Tests/runs pending.
 - [x] Initial V3 operator run at bfc44c1: 18/19 MarketDynamics tests passed (including masked-loss, CUDA pretrain/fine-tune and tiny training); one synthetic test incorrectly required the 30-minute target from minute 4 to be present despite the missing minute 20. Corrected test to verify valid 5m, missing 30m, both missing across the gap, both recovered afterward and unaffected index targets. No model or missing-data policy change. Training and separate option tests did not start because the shell stopped on the failure.
 - [x] V3 underlying-only full-history GPU protocol completed at c46f65f: 19/19 MarketDynamics tests, 2/2 OptionDynamics, 2/2 legacy premium tests; both GitHub CI workflows passed. 1,142,952 joint parameters, 5,264,491 observed asset-horizon pretraining labels per epoch; 420,202 training anchors, 18,228 each validation/evaluation. Overall Brier lower than V2 at all six horizons by console point estimates; directional qualification failed. See ledger.
-- [x] Implement dedicated V4 sign-only graph/expert network, 90/120-minute and EOD labels, causal candle VWAP proxy, fold-isolated source masks/scaling, fixed 3-fold architecture screening, 10/30-epoch final protocol with cosine schedule, 3-seed ensemble and resumable research-only artifacts. Local tests and runs pending.
-- [ ] Pass V4 causal data and neural regression tests (including CUDA), complete fixed earlier walk-forward screening and long final multi-seed training; record paired sign metrics and raw/calibrated comparisons. No direction or execution qualification without independent evidence.
+- [x] Implement dedicated V4 sign-only graph/expert network, 90/120-minute and EOD labels, causal candle VWAP proxy, fold-isolated source masks/scaling, fixed 3-fold architecture screening, 10/30-epoch final protocol with cosine schedule, 3-seed ensemble and resumable research-only artifacts. Local tests and runs subsequently completed at 7b74ba0.
+- [x] V4 operator run at 7b74ba0: 19/19 MarketDynamics and 11/11 V4 tests passed (including CUDA), both GitHub workflows passed, all 15 walk-forward screens and all three final seeds completed, no runtime failure. Calibrated ensemble sign Brier .250689; no horizon establishes advantage over historical direction prior. All 1–120m confidence calls zero; EOD calls exclusively UP, historical proxy only, no qualification. See V4 ledger.
+- [ ] Inspect saved V4 final_report.json, frozen manifest, per-seed records and raw-vs-calibrated forecasts without retraining; independently verify artifact hashes and exact parameter counts. Audit EOD long-only tilt against matched always-long/clock baselines and non-overlapping fixed decision times only as exploratory diagnostics. Do not promote or tune thresholds using the repeatedly examined historical holdout.
 - [x] Completed direct V2/V3 saved-journal comparison at 51d5a25: 103,733 matched scheduled outcomes, identical split definitions, decision/entry/exit keys and actual outcomes across all six horizons and 49 evaluation sessions. V3 core overall and movement Brier paired intervals favor V3 at all six; V3 joint overall at 5/10m and movement at 5/10/15/30/60m. No sign interval excludes zero for either lane. No directional qualification; no rerun required.
 - [x] Separate fixed OptionDynamics premium/IV GPU study completed: 17,482 scored evaluation candidates over 47 sessions; both neural models beat corresponding linear exit-premium MAE but neither establishes improvement over no-change or base-rate direction. Option-only IV MAE small exploratory improvement over zero-change. No trading use until prospective execution qualification.
 - [x] Predeclare and implement one causal first-passage crossover study (see current commands). Distinguish whether a fresh cross is likely to produce a material favorable move BEFORE an adverse move or reverse signal; calculate from delayed entry, not hindsight signal-price extreme. Compare against training-only event priors and a simple exit rule; explicitly retain unfinished/ambiguous outcomes. Proposed initial research design below; parameters require freezing before fitting. No threshold grid or prospective claims.
@@ -163,7 +164,7 @@ Read this at the beginning of every task. Update this same checklist on each evi
 - [ ] Confirm calibration, drift, net risk-controlled paper performance and operational integrity. A no-edge conclusion is valid; do not promote automatically.
 - [ ] Only after baseline evidence, evaluate controlled offline retraining, contextual bandits or RL versus simpler policies; keep live order routing disabled.
 
-**Current next command — V4 dedicated directional walk-forward GPU research:**
+**Completed V4 dedicated directional walk-forward GPU research (reproducibility only; do not rerun):**
 
     .venv/bin/python -m unittest discover -s tests -p 'test_market_dynamics*.py' -v
     .venv/bin/python -m unittest discover -s tests -p 'test_market_direction_v4.py' -v
@@ -175,7 +176,7 @@ Three expanding walk-forward folds strictly within the original V2/V3 training d
 
 Final selected configuration: three fixed seeds42/43/44, 10 pretraining epochs, up to 30 sign-only fine-tuning epochs, patience6, every eligible observed material training minute. AdamW, fixed pretraining lr .0005/fine-tuning .0003, 5% warm-up and cosine decay to 5% lr; BF16 projections on supported CUDA, FP32 GRU, gradient accumulation8 with batch16. Validation-only early stopping, ensemble mean all three seeds equally, validation sigmoid calibration; compare 50/50, train-only constant and clock sign priors, train-only streaming regularized logistic (raw and validation calibrated), conditional sign Brier, balanced conditional accuracy, paired day-block intervals, all-scheduled confidence/abstention audit and illustrative signed index move less 5bps (NOT executable P&L). 60% threshold conditional on material move, no automatic promotion. Original evaluation dates have been examined repeatedly; fresh prospective receipt-time forecasts still required. Preserve V3 independent movement/range forecasts; V4 does not yet combine them or implement separately trained timing/range models. No orders.
 
-Run stores results/market_direction_v4_20261127/manifest.json, one atomic record per completed candidate/fold, screen_summary.json, one checkpoint + probability NPZ + hash-verified record per completed final seed, final_report.json, ensemble_predictions.csv, frozen_research_manifest.json. Same run-id resumes completed folds/seeds after verified matching source metadata, code hashes, splits and settings; interrupted current fit restarts; feature grid rebuilt in temporary scratch when restarting, original raw data untouched. Exclusive process lock. --stage screen runs only the fixed screening, --stage final requires completed screen, --stage all runs both sequentially. No default automatic capacity grid beyond five fixed candidates, no old-evaluation-based seed selection. Final freeze is a research artifact manifest, not a prospective logging service. New tests and actual GPU runs pending.
+Run stores results/market_direction_v4_20261127/manifest.json, one atomic record per completed candidate/fold, screen_summary.json, one checkpoint + probability NPZ + hash-verified record per completed final seed, final_report.json, ensemble_predictions.csv, frozen_research_manifest.json. Same run-id resumes completed folds/seeds after verified matching source metadata, code hashes, splits and settings; interrupted current fit restarts; feature grid rebuilt in temporary scratch when restarting, original raw data untouched. Exclusive process lock. --stage screen runs only the fixed screening, --stage final requires completed screen, --stage all runs both sequentially. No default automatic capacity grid beyond five fixed candidates, no old-evaluation-based seed selection. Final freeze is a research artifact manifest, not a prospective logging service. All 30 scoped tests and full GPU run completed on 7b74ba0; see V4 ledger. No retraining needed to inspect the saved results.
 
 **Completed matched V2/V3 evaluation comparison (no GPU training; reproducibility only):**
 
@@ -771,7 +772,54 @@ Operator ran scripts.compare_market_dynamics on the previously saved V2 and V3 r
 | 30 | 16807 | -.00275206 [-.00406634,-.00150620] | -.00586160 [-.01331120,.00108140] | -.00351415 [-.00654224,-.00070844] | -.00110881 [-.00482441,.00234603] |
 | 60 | 15337 | -.00122032 [-.00196027,-.00044405] | -.00893478 [-.01844904,.00049118] | -.00340009 [-.00667844,-.00031357] | -.00326727 [-.00793836,.00121800] |
 
-Core movement Brier paired intervals favor V3 at all six horizons; all core and joint conditional material sign intervals include zero. Joint signed return MAE intervals favor V3 at 1/5/10m only (deltas -.00628, -.02233, -.03531 bps); V3 joint still worse than no-change on absolute signed return error at all six. Joint up/down excursion MAE differences all inconclusive. Core 1m return and down-excursion MAE worsened; core 10m down-excursion MAE improved; other core MAE differences inconclusive. The models differ in architecture, objective, pretraining and joint inputs (V3 excludes options), so this is not an isolated architecture or width ablation. No multiple-comparison correction, no independent prospective confirmation, and no evidence of a reliable directional edge. All six V3 neural horizons still have zero qualifying calls. 103,733 overlapping horizon outcomes are not independent samples. These are operator console results from matched local artifacts, not independently accessed prediction files. Retain V3 as exploratory movement/range research, not trading-qualified direction. Next step: validation-defined conditional-sign research and prospective testing, not another arbitrary capacity increase.
+Core movement Brier paired intervals favor V3 at all six horizons; all core and joint conditional material sign intervals include zero. Joint signed return MAE intervals favor V3 at 1/5/10m only (deltas -.00628, -.02233, -.03531 bps); V3 joint still worse than no-change on absolute signed return error at all six. Joint up/down excursion MAE differences all inconclusive. Core 1m return and down-excursion MAE worsened; core 10m down-excursion MAE improved; other core MAE differences inconclusive. The models differ in architecture, objective, pretraining and joint inputs (V3 excludes options), so this is not an isolated architecture or width ablation. No multiple-comparison correction, no independent prospective confirmation, and no evidence of a reliable directional edge. All six V3 neural horizons still have zero qualifying calls. 103,733 overlapping horizon outcomes are not independent samples. These are operator console results from matched local artifacts, not independently accessed prediction files. Retain V3 as exploratory movement/range research, not trading-qualified direction. V4 conditional-sign research subsequently completed; see below. Further capacity/epoch escalation on the same data is not justified by these results.
+
+
+### V4 dedicated directional graph/expert walk-forward experiment (7b74ba0; completed; directional qualification failed)
+
+Operator console verified 30/30 scoped tests (19 legacy/V3, 11 V4) including local GPU backward/tiny training, 19 tests in 1.946s and 11 tests in 1.666s. Both GitHub CI workflows succeeded on 7b74ba0. Full underlying-only grid (1231,375,72,85), 11,300,580,000 bytes, observed index session span 2021-11-29 to 2026-11-26. 62 saved equity histories inspected; 72 included instruments as in prior grid. No claim that all instruments have five years of complete observations. Same local batch16 accumulation8 CUDA, predeclared fixed architecture matrix and all three final seeds.
+
+| Walk-forward fold | Fit through | Inner validation | Disjoint scoring dates |
+| --- | --- | --- | --- |
+| 1 | 2025-12-05 | 2025-12-08–2026-01-05 | 2026-01-06–2026-03-05 |
+| 2 | 2026-02-04 | 2026-02-05–2026-03-05 | 2026-03-06–2026-05-07 |
+| 3 | 2026-04-07 | 2026-04-08–2026-05-07 | 2026-05-08–2026-07-06 |
+
+All fold fits start 2021-11-29. 40 observed score sessions each, inside original training dates, 120 total distinct scoring sessions. Five-minute fit anchors in screening; full-minute scoring. All 15 completed.
+
+| Candidate | Fold 1 calibrated macro sign Brier | Fold 2 | Fold 3 | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| Plain128 | .24988799 | .25905497 | .25062027 | .2531877449 |
+| Graph128 | .24972085 | .25674799 | .25040696 | .2522919349 |
+| Graph+MoE64 | .24977053 | .25683073 | .25045715 | .2523528020 |
+| Graph+MoE128 | .25033096 | .25793094 | .25043212 | .2528980080 |
+| Graph+MoE256 | .25004539 | .25614658 | .25045022 | .2522140601 |
+
+Selected graph_moe width256 by fixed minimum mean fold sign Brier rule; all five average scores worse than .25 constant 50/50 reference. No evidence that increasing width alone helps; variant and training randomness differ. Final three seeds each 83,739 pretraining anchors/epoch, ten pretraining epochs, 409,407 material-sign training anchors/epoch, max30 fine-tuning epochs, patience6; all stopped well before cap.
+
+| Seed | Pretraining loss epoch1 | Epoch10 | Selected sign epoch | Actual sign epochs | Best raw validation sign Brier |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 42 | 1.501619 | 1.471034 | 2 | 8 | .249776191 |
+| 43 | 1.501259 | 1.470526 | 1 | 7 | .249445340 |
+| 44 | 1.502004 | 1.470399 | 3 | 9 | .249813043 |
+
+Final equal-weight three-seed ensemble, validation sigmoid calibration, 49 historical evaluation sessions, 148,274 scheduled horizon outcomes (99,070 material outcomes); overlapping observations, not independent samples. Mean calibrated macro conditional sign Brier .250688780084. No directional qualification.
+
+| Horizon | Scheduled | Material | Calibrated sign Brier | Balanced conditional accuracy % | Paired delta vs 50/50 interval95 | Research sign calls |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| 1 | 18228 | 2996 | .250122681 | 50.000 | [-.000027035,.000277480] | 0 |
+| 5 | 18032 | 8538 | .250367546 | 50.000 | [-.000257497,.000968322] | 0 |
+| 10 | 17787 | 10792 | .250819472 | 50.000 | [-.000419604,.002031382] | 0 |
+| 15 | 17542 | 11945 | .251708696 | 50.000 | [-.000120197,.003568502] | 0 |
+| 30 | 16807 | 13024 | .250284907 | 50.372 | [-.001245617,.001812139] | 0 |
+| 60 | 15337 | 12995 | .252508931 | 50.000 | [-.000903424,.006149254] | 0 |
+| 90 | 13867 | 12004 | .252828295 | 50.000 | [-.000792668,.006399235] | 0 |
+| 120 | 12397 | 10983 | .255326032 | 50.000 | [-.002603583,.013103365] | 0 |
+| EOD | 18277 | 15793 | .242232461 | 49.917 | [-.029788526,.013776623] | 11055 UP, 0 DOWN |
+
+No paired descriptive sign Brier interval favors V4 over 50/50, train-only constant or clock prior at any horizon (all include zero); compared with calibrated linear, V4 intervals favor V4 at 5/10/15/30/60/90m and EOD, inconclusive at 1/120m. Raw linear comparator similar; no simple-baseline edge. EOD conditional accuracy .583184 but balanced .499168; all confidence calls UP, 11,055 scored, no unresolved called outcomes, 7,222 abstentions, calls on 48 sessions; mean signed index return minus 5bps proxy +3.690196bps/call day-weighted. EOD score improvement vs constant not statistically established (paired interval includes zero), overlapping outcomes cannot be treated as separate executable trades, no evidence of two-direction skill. Compare against matched simple long-only/fixed-time baselines before interpreting EOD; previously examined evaluation dates preclude new confirmatory claims. A 60% conditional sign probability is not a 60% unconditional success probability. No profitability, order execution, or trading authorization.
+
+Report and predictions printed: results/market_direction_v4_20261127/final_report.json and ensemble_predictions.csv. Runner also writes per-seed weights, NPZs, screen/final records and frozen_research_manifest.json; their actual local hashes, raw ensemble scores, gate diagnostics and parameter counts not independently inspected from console alone. Preserve completed run; don't change experiment code/manifest or rerun to obtain saved diagnostics. Next priority: actual source coverage/causal alignment and independent validation, not more hidden units or epochs on unchanged features. Futures, trade-level flow, historical constituent weights, and prospective receipt-time logging remain incomplete. V3 movement/range research remains separate; no trading-qualified model.
 
 ### Global and fixed-time experiments (November 27, exploratory)
 
