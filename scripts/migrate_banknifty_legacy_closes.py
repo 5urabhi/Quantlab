@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import sqlite3
 import uuid
@@ -29,6 +30,7 @@ ORIGIN="dhan_"+BATCH
 MIGRATION_ORIGIN="reviewed_cas_daily_close_migration_v1"
 VERSION="banknifty_legacy_close_migration_v1"
 MAX_REPORT_BYTES=32*1024*1024
+GIB=1024**3
 
 SCHEMA="""CREATE TABLE IF NOT EXISTS close_convention_migrations (
  identity TEXT NOT NULL, session_date TEXT NOT NULL,
@@ -43,6 +45,60 @@ def safe_file(path,limit):
     if not checkpoint._regular(path) or not 0<path.stat().st_size<=limit:
         raise ValueError("Missing, unsafe or oversized local evidence: "+str(path))
     return path
+
+
+def database_file(path):
+    # Unlike small JSON evidence, the canonical database may legitimately
+    # contain many gigabytes of other market-library data.
+    if not checkpoint._regular(path) or path.stat().st_size<=0:
+        raise ValueError("Missing or unsafe shared SQLite database: "+str(path))
+    return path
+
+
+def backup_capacity(conn,path,results):
+    page_count=conn.execute("PRAGMA page_count").fetchone()[0]
+    page_size=conn.execute("PRAGMA page_size").fetchone()[0]
+    if page_count<=0 or page_size<=0:
+        raise ValueError("Invalid SQLite page geometry")
+    estimated=max(page_count*page_size,path.stat().st_size)
+    # Keep a conservative write reserve, including on the source volume if
+    # results happens to be on a different filesystem.
+    reserve=max(2*GIB,(estimated+9)//10)
+    destination_free=shutil.disk_usage(results).free
+    source_free=shutil.disk_usage(path.parent).free
+    info={"estimated_backup_bytes":estimated,"reserve_bytes":reserve,
+          "destination_free_bytes":destination_free,"source_free_bytes":source_free}
+    if destination_free<estimated+reserve or source_free<reserve:
+        raise ValueError("Insufficient free disk space for safe SQLite backup: "+json.dumps(info))
+    return info
+
+
+def create_backup(path,results,plan,expected_pages,progress=print):
+    name="shared_market_before_close_migration_"+uuid.uuid4().hex
+    final=results/(name+".sqlite3")
+    pending=results/(name+".pending.sqlite3")
+    fd=os.open(pending,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
+    last=[-10]
+    def update(status,remaining,total):
+        if total>0:
+            percent=100*(total-remaining)//total
+            if percent>=last[0]+10 or (percent==100 and last[0]!=100):
+                progress("BACKUP PROGRESS "+str(percent)+"%")
+                last[0]=percent
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=10)) as src, closing(sqlite3.connect(pending)) as dst:
+            src.backup(dst,pages=16384,progress=update,sleep=0.1)
+            if dst.execute("PRAGMA page_count").fetchone()[0]!=expected_pages:
+                raise ValueError("Backup page count mismatch")
+            # Recheck all reviewed rows, including the original ingestion
+            # evidence, against the backup before changing the live database.
+            for row in plan:inspect_row(dst,row)
+        with pending.open("rb") as f:os.fsync(f.fileno())
+        os.replace(pending,final)
+        return final
+    except BaseException:
+        pending.unlink(missing_ok=True)
+        raise
 
 
 def legacy_evidence(root):
@@ -181,25 +237,32 @@ def main():
     root=a.shared_root.resolve();service.DATA=root/"data"
     if a.apply:require_offline()
     plan=build_plan(service.DATA,a.report,a.expected_count,lambda s:print(s,flush=True))
-    path=safe_file(shared.database_path(),8*1024**3)
+    path=database_file(shared.database_path())
     results=root/"results";results.mkdir(exist_ok=True)
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=10)) as conn:
         conn.execute("PRAGMA query_only=ON");conn.execute("BEGIN")
         counts=Counter(inspect_row(conn,row) for row in plan)
-    print("MIGRATION PLAN "+json.dumps({"counts":dict(counts),"by_bank":dict(Counter(r["identity"] for r in plan)),
+        capacity=backup_capacity(conn,path,results) if counts.get("eligible") else None
+    print("MIGRATION PLAN "+json.dumps({"counts":dict(counts),"backup_capacity":capacity,"by_bank":dict(Counter(r["identity"] for r in plan)),
                                        "official_exchange_close_verified":False}),flush=True)
     if not a.apply:return
     require_offline()
-    backup=results/("shared_market_before_close_migration_"+uuid.uuid4().hex+".sqlite3")
-    # SQLite's backup API includes the committed WAL state; copying a live
-    # database file with shutil would not give that guarantee.
-    fd=os.open(backup,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
-    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=10)) as src, closing(sqlite3.connect(backup)) as dst:
-        src.backup(dst)
-    print("BACKUP "+str(backup),flush=True)
     with shared.LOCK, closing(sqlite3.connect(path,timeout=10)) as conn:
+        # Reserve the writer before the backup so another writer cannot
+        # change the committed source between backup and migration.
         conn.execute("BEGIN IMMEDIATE")
-        try:applied=apply_rows(conn,plan);conn.commit()
+        try:
+            current=Counter(inspect_row(conn,row) for row in plan)
+            if current.get("eligible"):
+                capacity=backup_capacity(conn,path,results)
+                print("BACKUP CAPACITY "+json.dumps(capacity),flush=True)
+                pages=conn.execute("PRAGMA page_count").fetchone()[0]
+                backup=create_backup(path,results,plan,pages,lambda msg:print(msg,flush=True))
+                print("BACKUP "+str(backup),flush=True)
+            else:
+                print("BACKUP SKIPPED: already migrated; republishing views only",flush=True)
+            applied=apply_rows(conn,plan)
+            conn.commit()
         except BaseException:
             conn.rollback();raise
     # If publishing fails, rerun this same reviewed migration. The journal

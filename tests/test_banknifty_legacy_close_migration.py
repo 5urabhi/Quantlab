@@ -2,6 +2,10 @@ import sqlite3
 import unittest
 from contextlib import closing
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from types import SimpleNamespace
 from scripts import migrate_banknifty_legacy_closes as m
 
 class MigrationTests(unittest.TestCase):
@@ -42,6 +46,37 @@ class MigrationTests(unittest.TestCase):
         self.conn.execute("INSERT INTO intraday_derived_closes VALUES(?,?,1,?,?)",(*self.key,362.,self.minute))
         with self.assertRaisesRegex(ValueError,"conflicts"):m.apply_rows(self.conn,[plan])
         self.assertEqual(self.conn.execute("SELECT close FROM daily_closes").fetchone()[0],361.4)
+    def test_backup_capacity_allows_database_above_old_limit(self):
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"market.sqlite3"
+            path.write_bytes(b"test")
+            with path.open("r+b") as f:f.truncate(12*m.GIB)
+            self.assertEqual(m.database_file(path),path)
+            with patch.object(m.shutil,"disk_usage",return_value=SimpleNamespace(free=228*m.GIB)):
+                capacity=m.backup_capacity(self.conn,path,Path(tmp))
+                self.assertEqual(capacity["estimated_backup_bytes"],12*m.GIB)
+            with patch.object(m.shutil,"disk_usage",return_value=SimpleNamespace(free=13*m.GIB)):
+                with self.assertRaisesRegex(ValueError,"Insufficient free disk space"):
+                    m.backup_capacity(self.conn,path,Path(tmp))
+
+    def test_backup_preserves_committed_rows_while_writer_reserved(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);path=root/"market.sqlite3"
+            self.conn.commit()
+            with closing(sqlite3.connect(path)) as writer:
+                self.conn.backup(writer)
+                writer.execute("PRAGMA journal_mode=WAL")
+                writer.execute("BEGIN IMMEDIATE")
+                pages=writer.execute("PRAGMA page_count").fetchone()[0]
+                final=m.create_backup(path,root,[self.plan()],pages,lambda _:None)
+                self.assertTrue(final.is_file())
+                with closing(sqlite3.connect(final)) as saved:
+                    self.assertEqual(m.inspect_row(saved,self.plan()),"eligible")
+                self.assertEqual(m.apply_rows(writer,[self.plan()]),{"eligible":1})
+                writer.commit()
+                with closing(sqlite3.connect(final)) as saved:
+                    self.assertEqual(saved.execute("SELECT close FROM daily_closes").fetchone()[0],361.4)
+
     def test_missing_ingestion_blocks(self):
         self.conn.execute("DELETE FROM ingestions")
         with self.assertRaisesRegex(ValueError,"conflicts"):m.apply_rows(self.conn,[self.plan()])
