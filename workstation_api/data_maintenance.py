@@ -699,6 +699,11 @@ def _equity_pass(cfg,state,now,stop,progress,should_stop):
             result["official_eod_reference"]=eod.maintenance_summary(stop)
         except (ValueError,OSError,TypeError,KeyError,RuntimeError,eod.sqlite3.Error) as exc:
             result["official_eod_reference"]={"state":"blocked","reason":job_safety.scrub(exc)[:160]}
+        from . import banknifty_weight_sync as weight_sync
+        try:
+            result["monthly_weight_archive"]=weight_sync.maintenance_summary(state,now,should_stop=should_stop)
+        except (ValueError,OSError,TypeError,KeyError,RuntimeError) as exc:
+            result["monthly_weight_archive"]={"state":"blocked","reason":job_safety.scrub(exc)[:160],"network_requests":0}
     return result
 
 

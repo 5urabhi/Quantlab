@@ -86,3 +86,16 @@ For archives containing the original six-column Nifty Bank constituent PDF (such
 ```
 
 The local Poppler `pdftotext -layout` executable is required. The parser fails closed for unknown layouts and stores the original ZIP/PDF and hash, not just converted weights. Report dates and ZIP timestamps do not establish publication dates. By default, the weight snapshot is eligible only from its reviewed local observation time and the calendar day after the snapshot, subject to exact membership and the existing 35-day age bound. Separately reviewed first-publication evidence can be added with `--published-at` and `--publication-evidence-url`, without changing the earlier original receipt. A historical monthly archive remains an approximate dated snapshot rather than daily weights.
+
+## Batch monthly weight archive sync
+
+After reviewing authorized original files, process a directory in one command:
+
+```bash
+.venv/bin/python -m scripts.sync_banknifty_weight_archives \
+  --directory "$HOME/Downloads" --from-month 2021-11 --through-month 2026-10 --confirm-reviewed
+```
+
+Enable an opt-in local-only inbox with `--enable-inbox --confirm-reviewed` and place only authorized originals there. Off-hours maintenance processes changed files. For automation of website acquisition, the separate `--download-authorized --confirm-written-consent --permission-reference ...` mode requires express written permission covering the requested endpoint and dates. It downloads only missing months using bounded requests, never circumvents access blocks, and stops on provider errors or rate limits. Archive URL patterns are candidates; older formats may be unavailable or require review. No automated website requests are enabled by the inbox.
+
+A separately reviewed `publication_evidence.csv` in the source directory can be produced with `--publication-template PATH`. Each row binds publication date and official evidence URL to the exact original file SHA-256. Never infer first publication from ZIP timestamps, filename month or current HTTP headers. Monthly archive coverage and usable historical publication coverage are reported separately.
