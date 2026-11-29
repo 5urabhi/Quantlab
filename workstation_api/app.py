@@ -4315,6 +4315,31 @@ def _queue_dhan_batch(body: DhanBatchCreate, *,
             "model_followup_requested": bool(model_id)}
 
 
+
+class UnderlyingSessionRepairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    identity: str = Field(min_length=1,max_length=80)
+    session: str = Field(min_length=10,max_length=10)
+    evidence_identity: str = Field(min_length=1,max_length=80)
+    confirm_readonly: bool = False
+
+
+@app.post("/api/dhan/underlying-session-repair")
+def repair_underlying_session(body: UnderlyingSessionRepairRequest):
+    from . import underlying_session_repair as repair
+    try:
+        repair.validate(body.identity,body.session,body.evidence_identity,body.confirm_readonly)
+    except (ValueError,TypeError) as exc:
+        raise HTTPException(400,job_safety.scrub(exc)) from None
+    if not os.getenv("DHAN_ACCESS_TOKEN"):
+        raise HTTPException(400,"Connect Dhan Data API before repairing")
+    with JOBS_LOCK:
+        if any(task["status"] in {"queued","running"} for task in JOBS.values()):
+            raise HTTPException(409,"A local data or research job is already running")
+    return _spawn("dhan_underlying_session_repair",repair.run,body.identity,body.session,
+                  body.evidence_identity,body.confirm_readonly)
+
+
 @app.post("/api/dhan/batches")
 def create_dhan_batch(body: DhanBatchCreate):
     return _queue_dhan_batch(body)

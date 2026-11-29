@@ -303,7 +303,7 @@ def member_alignment(membership,weights,regular,target,stocks,parts):
                 "target_observed_slots":int(mask.sum()),"scheduled_member_slots":int(expected.sum()),
                 "observed_member_slots":int(seen.sum()),"all_members_synchronized_target_slots":int(full.sum()),
                 "at_least_80pct_members_target_slots":int(sufficient.sum()),
-                "weighted_all_member_target_slots":int(full.sum()) if verified else 0}
+                "weighted_all_member_target_slots":int((full&(expected==len(active))).sum()) if verified else 0}
         daily[day]=record
     for name,dates in parts.items():
         rows=[daily[day] for day in dates if day in daily];sums=Counter()
@@ -339,7 +339,7 @@ def global_support(start,stop,target,parts,progress):
         return {"state":"unverified","reason":type(exc).__name__}
 
 
-def repair_plan(rows,regular,target):
+def repair_plan(rows,regular,target,indices):
     # Only target/peers and dated BANKNIFTY members. No nonmember, unknown
     # session, corrupt source or option repairs. One exact session per job.
     result=[]
@@ -347,7 +347,11 @@ def repair_plan(rows,regular,target):
         if row["state"] not in ("partial","missing") or not row["expected"] or row["session"] not in regular:continue
         identity=row["identity"];day=row["session"]
         if IDENTITY.fullmatch(identity) and not valid(target.get(day)).all():continue
+        evidence=next((key for key in INDICES if valid(indices.get(key,{}).get(day)).all()),None)
+        if IDENTITY.fullmatch(identity):evidence=TARGET
         result.append({"identity":identity,"session":day,"missing_slots":row["scheduled_slots"]-row["observed_slots"],
+                       "evidence_identity":evidence,
+                       "repair_eligibility":"observed_regular_evidence" if evidence else "calendar_only_review",
                        "missing_ranges_ist_end_exclusive":row["missing_ranges_ist_end_exclusive"]})
     return sorted(result,key=lambda r:(0 if r["identity"]==TARGET else 1 if IDENTITY.fullmatch(r["identity"]) else 2,
                                      -date.fromisoformat(r["session"]).toordinal(),r["identity"]))
@@ -388,7 +392,7 @@ def run_audit(start,stop,calendar,calendar_meta,progress=print,*,include_global=
             "missing_membership_regular_dates":sorted(set(regular)-set(membership)),
             "missing_weights_member_dates":[day for day in member_days if not alignment["by_session"][day]["weights_supported"]],
             "member_alignment":alignment,"global":global_support(start,stop,target,parts,progress) if include_global else {"state":"not_requested"},
-            "repair_plan":repair_plan(all_rows,set(regular),target),
+            "repair_plan":repair_plan(all_rows,set(regular),target,indices),
             "feature_sample_failures":sum(len(x["failures"]) for s in sources.values() for x in s["feature_sample"].values()),
             "training_ready":False,"options":"excluded_no_option_read_or_download","trade_qualified":False,
             "limitations":["No certified exchange calendar unless supplied and independently reviewed.",
@@ -434,14 +438,23 @@ def repair(report,limit,root,flush):
     # active-instrument five-year API. Keep them reported, not retried.
     cutoff=datetime.now(h.IST).date()-timedelta(days=365*5)
     report["repair_attempts"]=attempts
-    eligible=[r for r in report["repair_plan"] if date.fromisoformat(r["session"])>=cutoff]
+    from workstation_api import data_maintenance as dm
+    from datetime import timezone
+    attempts_before=dm._state().get("repairs",{})
+    eligible=[r for r in report["repair_plan"] if date.fromisoformat(r["session"])>=cutoff
+              and r["evidence_identity"] and dm._attempt_allowed(attempts_before,
+              r["identity"]+"|"+r["session"],datetime.now(timezone.utc))]
+    report["repair_plan_eligible_now"]=len(eligible)
+    flush()
     for item in eligible[:limit]:
         prep.require_offhours()
         record={**item};attempts.append(record);flush()
         try:
-            prep.job("/api/dhan/underlying-session-repair",
-                     {"identity":item["identity"],"session":item["session"],"confirm_readonly":True},
+            outcome=prep.job("/api/dhan/underlying-session-repair",
+                     {"identity":item["identity"],"session":item["session"],"evidence_identity":item["evidence_identity"],"confirm_readonly":True},
                      record,flush,parallel_live=False)
+            if outcome.get("status") in ("paused","failed","provider_error"):
+                raise prep.Pause("Underlying repair stopped; inspect the saved job before retrying")
         except prep.Failed as exc:
             record.update(state="failed_review_required",reason=str(exc));flush()
             break
