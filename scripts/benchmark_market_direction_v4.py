@@ -32,6 +32,8 @@ CODE_FILES=("scripts/benchmark_market_direction_v4.py","scripts/market_direction
             "scripts/market_dynamics_history.py","workstation_api/market_direction_v4.py",
             "workstation_api/market_dynamics_v3.py","workstation_api/banknifty_candle_forecast.py",
             "workstation_api/banknifty_forecast_features.py","workstation_api/historical_alpha.py",
+            "workstation_api/banknifty_membership_fallback.py","workstation_api/banknifty_membership_review.py",
+            "workstation_api/banknifty_research_weights.py","workstation_api/banknifty_constituents.py",
             "workstation_api/nse_session_policy.py","workstation_api/market_context.py",
             "workstation_api/alpaca_overnight.py","workstation_api/intraday_parquet.py",
             "workstation_api/dhan_checkpoint.py","workstation_api/cockpit_sources.py",

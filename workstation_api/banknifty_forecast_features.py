@@ -14,6 +14,7 @@ from . import historical_alpha as h, cpr_hybrid_research as r
 from . import index_spot, dhan_checkpoint, banknifty_constituents as bank
 from . import predictive_option_research as options
 from . import banknifty_membership_fallback as membership_fallback
+from . import banknifty_research_weights as research_weights
 from . import nse_session_policy as sessions
 
 MINUTES=375
@@ -257,17 +258,29 @@ def load_membership(dates,start,stop,progress=None):
             hashes[identity]=receipt["sha256"]
         except (ValueError,OSError,TypeError,KeyError,OverflowError) as exc:
             failures[identity]=str(exc)[:180]
-    weights={};weight_hashes={}
+    weights={};weight_hashes={};weight_sources={}
+    try:
+        archives,weight_audit=research_weights.load()
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        archives=[];weight_audit={"state":"blocked","reason":str(exc)[:180]}
     for day,values in membership.items():
-        asof=datetime.combine(date.fromisoformat(day),datetime.min.time(),h.IST)
-        snap=bank._weights_for(date.fromisoformat(day),asof,list(values))
+        session=date.fromisoformat(day)
+        asof=datetime.combine(session,datetime.min.time(),h.IST)
+        legacy=bank._weights_for(session,asof,list(values))
+        archived=research_weights.select(archives,session,asof+timedelta(hours=9,minutes=15),list(values))
+        if legacy and archived and legacy["snapshot_date"]==archived["snapshot_date"] and legacy["weights_pct"]!=archived["weights_pct"]:
+            weight_sources[day]="conflicting_same_snapshot";continue
+        use_archive=archived is not None and (legacy is None or archived["snapshot_date"]>legacy["snapshot_date"])
+        snap=archived if use_archive else legacy
         if snap:
             weights[day]={values[s]:w for s,w in snap["weights_pct"].items()}
-            weight_hashes[day]=snap["source_csv_sha256"]
+            weight_hashes[day]=snap.get("receipt_sha256",snap["source_csv_sha256"])
+            weight_sources[day]="reviewed_publication_asof" if use_archive else "local_receipt_asof"
     return stocks,membership,weights,{"batches":audit,"rejected_batches":rejected,"conflicting_membership_dates":conflicts,
            "membership_fallback":fallback_audit,
            "membership_days":len(membership),"identities":ids,"source_hashes":hashes,"failures":failures,
            "weighted_days":len(weights),"weight_hashes":weight_hashes,
+           "weight_sources":weight_sources,"research_weight_archive":weight_audit,
            "observed_sessions_by_identity":{k:len(v) for k,v in stocks.items()}}
 
 
