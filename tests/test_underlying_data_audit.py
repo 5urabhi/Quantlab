@@ -113,6 +113,30 @@ class UnderlyingAuditTests(TestCase):
         self.assertTrue(rows)
 
 
+class RepairDiagnosisTests(TestCase):
+    def test_classifies_no_evidence_retention_cooldown_and_eligible(self):
+        now=datetime(2026,11,28,12,tzinfo=timezone.utc)
+        def item(day,identity=a.TARGET,evidence="INDEX:NIFTY50"):
+            return {"identity":identity,"session":day,"evidence_identity":evidence,"missing_slots":3}
+        report={"sources":{"INDEX:FINNIFTY":{"rejected_receipts":{"x":"bad"}}},
+                "repair_plan":[item("2021-11-26"),item("2026-11-23",evidence=None),
+                  item("2026-11-24","INDEX:FINNIFTY",None),item("2026-11-25"),item("2026-11-26")]}
+        eligible,diag=a.repair_eligibility(report,{a.TARGET+"|2026-11-25":now.isoformat()},now)
+        self.assertEqual([x["session"] for x in eligible],["2026-11-26"])
+        self.assertEqual(diag["counts"],{"outside_current_retention":1,"missing_regular_session_evidence":1,
+            "rejected_source_receipts_review":1,"shared_repair_cooldown":1,"eligible":1})
+        self.assertEqual(diag["examples"]["shared_repair_cooldown"][0]["next_eligible_utc"],(now+timedelta(days=7)).isoformat())
+
+    def test_no_eligible_repairs_never_calls_local_api(self):
+        from scripts import prepare_banknifty_data as prep
+        from workstation_api import data_maintenance as dm
+        report={"repair_plan":[],"sources":{}}
+        with patch.object(dm,"_state",return_value={}),patch.object(prep,"api",side_effect=AssertionError("No API needed")):
+            attempts=a.repair(report,12,Path("."),lambda:None)
+        self.assertEqual(attempts,[])
+        self.assertEqual(report["repair_plan_eligible_now"],0)
+
+
 class UnderlyingRepairTests(TestCase):
     def test_reject_options_future_wrong_evidence_and_live_window(self):
         now=datetime(2026,11,28,12,tzinfo=timezone.utc)

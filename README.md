@@ -90,9 +90,9 @@ Read this at the beginning of every task. Update this same checklist on each evi
 - [x] Attempt five-year historical BANKNIFTY acquisition and report complete/partial sessions; prior local audit: 1,190 complete, 52 partial.
 - [x] Attempt authorized global data pilot (30/90-day BOATS, existing daily archive); keep provider/coverage caveats.
 - [x] Implement dated bank membership, option history, depth recording and current-session policy.
-- [x] Implement underlying-only receipt-backed audit, per-instrument/session/partition CSV and JSON, sampled feature QA, V4 artifact checks, explicit gap worklist and guarded targeted session repair via existing Dhan queue. Actual local tests, data coverage and repair acceptance pending.
-- [ ] Complete underlying-only local data audit: per-instrument/date/minute expected vs observed coverage, receipt hashes, gaps, membership/weights, corporate-action and adjustment evidence, timestamp/session alignment, chronological partition coverage; distinguish observed dates from certified calendar completeness.
-- [ ] Repair material recoverable underlying gaps through existing guarded maintenance; verify live underlying recorder freshness, date/identity coverage and causal feature calculations. Do not scan/download options for this research or add providers unnecessarily.
+- [x] Implement underlying-only receipt-backed audit, per-instrument/session/partition CSV and JSON, sampled feature QA, V4 artifact checks, explicit gap worklist and guarded targeted session repair via existing Dhan queue. Original implementation passed 10/10 local tests and both CI workflows on b6164bc; actual audit completed. No repair jobs submitted, so repair effectiveness not accepted.
+- [x] Complete first underlying-only original local audit on b6164bc: 73 sources, 1,194 supported regular sessions, 55 missing target minutes in training, complete validation/evaluation target minutes, zero sampled feature QA failures. See evidence ledger. Calendar/corporate-action certification, missing membership/weights and repair effectiveness remain open.
+- [ ] Diagnose saved repair candidates by actual source rejection, session evidence, retention and shared cooldown; recover missing dated membership and weights using documented sources only, review unknown calendar dates and corporate-action evidence, repair material recoverable underlying gaps through existing guarded maintenance; verify live underlying recorder freshness, date/identity coverage and causal feature calculations. Do not scan/download options for this research or add providers unnecessarily.
 
 **Phase 1 — Five-year BANKNIFTY spot forecasting and directional qualification (CURRENT P0; acceptance blocking; underlying inputs only)**
 - [x] Audit existing OHLC/sequence code: five-minute OHLC target, 60-minute inputs, chronological session split, current contextual and sequence limits 400 calendar days; reuse original index receipt loader.
@@ -182,7 +182,11 @@ Read this at the beginning of every task. Update this same checklist on each evi
 
 **Current next action — underlying-only audit and repair planning (no GPU retraining):**
 
-Underlying-only audit and targeted repair CLI implemented; local regression results and actual original-data run remain pending. Use the original checkout/data and existing virtual environment; no new provider, no GPU, no options, no model fitting. Run:
+Underlying-only audit and targeted repair CLI implemented; local regression and actual audit completed (see November 29 IST ledger below). Repair run submitted no jobs, so do not repeat full scans to diagnose it. New diagnostic code and its two additional regression tests are pending verification. First inspect the saved pre-repair report, which retains the historical eligible count and attempt records:
+
+    .venv/bin/python -m scripts.audit_banknifty_underlying --inspect-report results/banknifty_underlying_audit_258ebbee9f6648cd94d8d89ce05169a3.json
+
+This is a fast read-only JSON/maintenance-state diagnosis, no candles or provider requests. It prints per-identity eligibility and blocker counts/examples, missing membership dates, archive coverage and source conflicts, exact documented member price coverage and historical attempt counts. The current eligibility is based on current retention/cooldown and cannot reconstruct a past cooldown that has changed. No-op repair now saves eligibility and skips the redundant full post-audit. Do not remove cooldown or invent weights. For reproducibility only, the original full audit commands follow. Use the original checkout/data and existing virtual environment; no new provider, no GPU, no options, no model fitting. Run:
 
     .venv/bin/python -m unittest discover -s tests -p 'test_underlying_data_audit.py' -v
     .venv/bin/python -m scripts.audit_banknifty_underlying --from-date 2021-11-28
@@ -805,6 +809,22 @@ Operator ran scripts.compare_market_dynamics on the previously saved V2 and V3 r
 
 Core movement Brier paired intervals favor V3 at all six horizons; all core and joint conditional material sign intervals include zero. Joint signed return MAE intervals favor V3 at 1/5/10m only (deltas -.00628, -.02233, -.03531 bps); V3 joint still worse than no-change on absolute signed return error at all six. Joint up/down excursion MAE differences all inconclusive. Core 1m return and down-excursion MAE worsened; core 10m down-excursion MAE improved; other core MAE differences inconclusive. The models differ in architecture, objective, pretraining and joint inputs (V3 excludes options), so this is not an isolated architecture or width ablation. No multiple-comparison correction, no independent prospective confirmation, and no evidence of a reliable directional edge. All six V3 neural horizons still have zero qualifying calls. 103,733 overlapping horizon outcomes are not independent samples. These are operator console results from matched local artifacts, not independently accessed prediction files. Retain V3 as exploratory movement/range research, not trading-qualified direction. V4 conditional-sign research subsequently completed; see below. Further capacity/epoch escalation on the same data is not justified by these results.
 
+
+### Underlying data audit and repair attempt (November 29 IST, b6164bc)
+
+Operator console: 10/10 scoped tests passed in 0.174s; both CI workflows succeeded at b6164bc. Original audit `results/banknifty_underlying_audit_cef30075faac40c495a920bd06f6ebe3.json`; repair command pre-report `results/banknifty_underlying_audit_258ebbee9f6648cd94d8d89ce05169a3.json`, post-report with `_after_repair.json` suffix. All three summaries identical in measured coverage; no LOCAL JOB or JOB PROGRESS lines in the supplied console. Do not claim repairs executed or improved data. Exact historical eligible/attempt records and per-candidate blocker classification require the saved JSON; newly added inspection mode avoids another expensive full read.
+
+73 identities (11 indices + 62 saved equity identities, 16 dated historical bank identities). 1,194 evidence-supported regular dates; 111 unclassified weekdays (not missing sessions by assumption). 49 observed target dates outside the regular expectation reported (38 train-partition, 11 outside target partitions), not independently classified. 0 sampled EMA/CPR/prefix failures; not complete feature/adjustment certification. Global archive loaded, not proof of all factor support.
+
+| Partition | Supported regular sessions | Target observed/scheduled slots | Dated membership sessions | Observed/scheduled member slots | Synchronized all-member target slots / observed target slots | Verified weight sessions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Train | 1096 | 410945/411000 | 1096 | 5025736/5025750 | 410942/410945 | 0 |
+| Validation | 49 | 18375/18375 | 49 | 250740/250740 | 17910/18375 | 0 |
+| Evaluation | 49 | 18375/18375 | 20 | 97560/100800 | 6840/18375 | 0 |
+
+Target training 1090 complete, six partial, 55 missing slots. Member price coverage conditional on documented membership is 99.99972% train, 100% validation, 96.78571% evaluation. The 37.22449% synchronized evaluation fraction is **not** a raw equity-candle coverage rate: 29 of 49 regular evaluation dates have no dated membership, and cash session lengths/gaps affect the numerator. 1,165 documented regular dates lack admissible weights. No need to collect another indiscriminate five years of stock history. Prioritize exact recent membership evidence, remaining actual equity gaps and calendar/source integrity. A–C matched unweighted constituent comparisons can proceed on supported cohorts without weights once audit scope and causal features are reviewed; D–G require their own evidence. No new options or larger training yet.
+
+The audit independently hash-checked the saved V4 frozen report, checkpoint and prediction artifacts (manifest SHA-256 `1fe7f12b962048664d04f83699a625379725610fe5d755df9a68f438aecc5d38`). Three selected width256 graph_moe seeds, each 5,574,006 parameters and reported peak CUDA allocated 280,421,888 bytes (not total GPU usage). Raw macro conditional sign Brier .24976034485368576, calibrated .25068878008415363. Calibration worsened this historical point estimate; no new paired raw comparison or independent directional edge established. Do not retroactively choose raw probabilities based on the old evaluation. No V4 rerun needed.
 
 ### V4 dedicated directional graph/expert walk-forward experiment (7b74ba0; completed; directional qualification failed)
 

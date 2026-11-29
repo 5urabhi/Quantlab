@@ -5,7 +5,7 @@ feature samples and local global archive. Repair is a separate opt-in bounded
 loopback workflow; never infer a missing trading day from a weekday alone.
 """
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 import argparse
@@ -454,27 +454,101 @@ def print_summary(report,path):
     print("REPORT "+str(path),flush=True)
 
 
+def repair_eligibility(report,attempts,now):
+    """Explain every worklist row without provider IO or reading candles.
+
+    Keep existing shared cooldowns, source-evidence requirements and retention
+    bounds. A report is a historical snapshot, not authorization to execute.
+    """
+    from workstation_api import data_maintenance as dm
+    cutoff=now.astimezone(h.IST).date()-timedelta(days=365*5)
+    today=now.astimezone(h.IST).date()
+    counts=Counter();by_identity={};eligible=[];examples={}
+    for item in report["repair_plan"]:
+        identity=item["identity"];day=date.fromisoformat(item["session"])
+        key=identity+"|"+item["session"]
+        rejected=report["sources"].get(identity,{}).get("rejected_receipts",{})
+        if day<cutoff:reason="outside_current_retention"
+        elif day>=today or day.weekday()>=5:reason="not_completed_regular_weekday"
+        elif not item.get("evidence_identity"):
+            reason="rejected_source_receipts_review" if rejected else "missing_regular_session_evidence"
+        elif not dm._attempt_allowed(attempts,key,now):reason="shared_repair_cooldown"
+        else:
+            reason="eligible";eligible.append(item)
+        counts[reason]+=1
+        by_identity.setdefault(identity,Counter())[reason]+=1
+        example=examples.setdefault(reason,[])
+        if len(example)<6:
+            row={"identity":identity,"session":item["session"],"missing_slots":item["missing_slots"]}
+            if reason=="shared_repair_cooldown":
+                row["last_attempt_utc"]=attempts.get(key)
+                row["next_eligible_utc"]=(datetime.fromisoformat(attempts[key])+dm.REPAIR_COOLDOWN).isoformat()
+            if reason=="rejected_source_receipts_review":
+                row["rejected_receipts"]=len(rejected)
+            example.append(row)
+    return eligible,{"checked_at_utc":now.isoformat(),"current_retention_start":cutoff.isoformat(),
+                    "offhours":dm.safe_window(now),"counts":dict(counts),
+                    "by_identity":{k:dict(v) for k,v in sorted(by_identity.items())},
+                    "examples":examples,
+                    "note":"Eligibility from the saved plan and current shared cooldown; the backend still rechecks original session evidence, provider state and exact identity before requesting data."}
+
+
+def inspect_report(report,attempts,now):
+    """Read-only compact diagnosis of an already generated underlying audit."""
+    if report.get("version")!=VERSION or "repair_plan" not in report:
+        raise ValueError("Choose a completed underlying audit JSON")
+    _,eligibility=repair_eligibility(report,attempts,now)
+    banks=report["membership"]
+    fallback=banks.get("membership_fallback",{})
+    missing=report["missing_membership_regular_dates"]
+    alignment={}
+    for name,values in report["member_alignment"]["partitions"].items():
+        days=values["regular_sessions"];documented=values.get("membership_documented",0)
+        slots=values.get("scheduled_member_slots",0)
+        alignment[name]={"regular_sessions":days,"membership_documented_sessions":documented,
+             "membership_missing_sessions":days-documented,
+             "member_minute_coverage_given_documented_membership":values.get("observed_member_slots",0)/slots if slots else None,
+             "synchronized_target_minute_fraction":values.get("all_member_coverage_fraction"),
+             "weights_supported_sessions":values.get("weights_supported",0)}
+    repair_attempts=report.get("repair_attempts")
+    return {"state":report.get("state"),"scope":[report["from_inclusive"],report["to_exclusive"]],
+            "historical_repair_eligible_at_run":report.get("repair_plan_eligible_now"),
+            "recorded_repair_attempts":len(repair_attempts) if repair_attempts is not None else None,
+            "recorded_submitted_jobs":sum(bool(x.get("job_id")) for x in repair_attempts) if repair_attempts is not None else None,
+            "recorded_attempt_states":dict(Counter(x.get("state","unknown") for x in repair_attempts or [])),
+            "repair_eligibility_now":eligibility,"missing_membership_dates":missing,
+            "membership_archive":fallback.get("local_archive",{}),
+            "membership_source_counts":dict(Counter(fallback.get("source_by_date",{}).values())),
+            "membership_conflicts":banks.get("conflicting_membership_dates",[]),
+            "membership_source_failures":fallback.get("official_receipt_failures",{}),
+            "missing_weight_dates_count":len(report["missing_weights_member_dates"]),
+            "weight_supported_dates":banks.get("weighted_days"),
+            "constituent_alignment":alignment,
+            "source_failures":{k:{"state":v["state"],"rejected_receipts":v.get("rejected_receipts",{})}
+                for k,v in report["sources"].items() if v["state"]=="unverified" or v.get("rejected_receipts")},
+            "unclassified_weekdays":len(report["calendar"]["unclassified_weekdays"]),
+            "training_ready":False,"options":"excluded"}
+
+
 def repair(report,limit,root,flush):
     from scripts import prepare_banknifty_data as prep
+    # Classify first. Do not even contact the workstation or credentials
+    # endpoint when there are zero eligible candidates.
+    from workstation_api import data_maintenance as dm
+    attempts=[]
+    report["repair_attempts"]=attempts
+    eligible,diagnosis=repair_eligibility(report,dm._state().get("repairs",{}),datetime.now(timezone.utc))
+    report["repair_plan_eligible_now"]=len(eligible)
+    report["repair_eligibility"]=diagnosis
+    flush()
+    print("REPAIR ELIGIBILITY "+json.dumps(diagnosis,sort_keys=True),flush=True)
+    if not eligible:return attempts
     prep.require_offhours()
     health=prep.api("/api/health")
     if not health.get("ok") or health.get("mode")!="local" or health.get("read_only_market_data") is not True or health.get("broker_orders_enabled") is not False:
         raise prep.Pause("Expected local read-only workstation")
     status=prep.api("/api/dhan/credentials/check")
     if not status.get("ok"):raise prep.Pause("Renew Dhan credentials locally first")
-    attempts=[]
-    # Old expired provider windows aren't recoverable through the current
-    # active-instrument five-year API. Keep them reported, not retried.
-    cutoff=datetime.now(h.IST).date()-timedelta(days=365*5)
-    report["repair_attempts"]=attempts
-    from workstation_api import data_maintenance as dm
-    from datetime import timezone
-    attempts_before=dm._state().get("repairs",{})
-    eligible=[r for r in report["repair_plan"] if date.fromisoformat(r["session"])>=cutoff
-              and r["evidence_identity"] and dm._attempt_allowed(attempts_before,
-              r["identity"]+"|"+r["session"],datetime.now(timezone.utc))]
-    report["repair_plan_eligible_now"]=len(eligible)
-    flush()
     for item in eligible[:limit]:
         prep.require_offhours()
         record={**item};attempts.append(record);flush()
@@ -493,6 +567,7 @@ def repair(report,limit,root,flush):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--shared-root",type=Path,default=service.ROOT)
+    ap.add_argument("--inspect-report",type=Path,help="Diagnose an existing JSON; no candle scan or provider calls")
     ap.add_argument("--from-date");ap.add_argument("--to-date")
     ap.add_argument("--years",type=int,choices=(1,2,3,4,5),default=5)
     ap.add_argument("--calendar-csv",type=Path);ap.add_argument("--calendar-source")
@@ -504,6 +579,19 @@ def main():
     if not 1<=args.max_repair_sessions<=30:ap.error("Repair limit is 1–30 exact session jobs")
     root=args.shared_root.resolve();service.DATA=root/"data"
     if not service.DATA.is_dir():ap.error("Original shared data directory unavailable")
+    if args.inspect_report is not None:
+        if args.repair or args.calendar_csv or args.from_date or args.to_date:
+            ap.error("--inspect-report is a separate read-only operation")
+        from workstation_api import data_maintenance as dm
+        try:
+            path=args.inspect_report
+            if path.is_symlink() or not path.is_file() or path.stat().st_size>64*1024*1024:
+                raise ValueError("Choose an existing bounded underlying audit JSON")
+            report=json.loads(path.read_text(encoding="utf-8"))
+            result=inspect_report(report,dm._state().get("repairs",{}),datetime.now(timezone.utc))
+            print(json.dumps(result,indent=2,sort_keys=True),flush=True);return 0
+        except (ValueError,OSError,TypeError,KeyError) as exc:
+            print("REPORT INSPECTION BLOCKED "+str(exc)[:200],flush=True);return 2
     today=datetime.now(h.IST).date();stop=date.fromisoformat(args.to_date) if args.to_date else today
     start=date.fromisoformat(args.from_date) if args.from_date else stop-timedelta(days=365*args.years)
     if not 0<(stop-start).days<=hist.MAX_HISTORY_DAYS or stop>today:ap.error("Use completed bounded date range")
@@ -523,6 +611,11 @@ def main():
         if args.repair:
             if report["feature_sample_failures"]:raise ValueError("Fix causal feature QA failures before automated repairs")
             attempts=repair(report,args.max_repair_sessions,root,lambda:save(path,report))
+            if not any(row.get("job_id") for row in attempts):
+                report["state"]="repair_not_submitted_review_eligibility"
+                save(path,report)
+                print("No repair jobs submitted; original audit retained without repeating full scan.",flush=True)
+                print_summary(report,path);return 0
             # Re-read original receipts, never count a provider job as proof
             # of complete data. Preserve pre-repair JSON separately.
             report["repair_attempts"]=attempts;report["state"]="repair_attempted_reaudit_required";save(path,report)
@@ -530,7 +623,8 @@ def main():
             after=path.with_name(path.stem+"_after_repair.json")
             aftercsv=after.with_name(after.stem+"_sessions.csv");write_rows(aftercsv,postrows)
             post.update(state="post_repair_audit_complete_review_gaps",before_report=path.name,saved_v4=report["saved_v4"],
-                        repair_attempts=attempts,session_csv=aftercsv.name,
+                        repair_attempts=attempts,repair_plan_eligible_now=report["repair_plan_eligible_now"],
+                        repair_eligibility_before=report["repair_eligibility"],session_csv=aftercsv.name,
                         peak_process_rss_kib_linux=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                         elapsed_seconds=time.monotonic()-started)
             save(after,post);print_summary(post,after)
