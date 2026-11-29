@@ -18,6 +18,13 @@ class CloseReconciliationTests(unittest.TestCase):
     def test_missing_or_preauction_difference(self):
         self.assertEqual(a.classify("NSE_EQ:1023","2026-10-15",{"close":335.},{},{},{})["classification"],"missing_daily_or_complete_minute_evidence")
         self.assertEqual(a.classify("NSE_EQ:1023","2026-07-15",{"close":335.},{"close":331.3},{},{})["classification"],"daily_vs_last_minute_difference_review")
+    def test_muhurat_not_regular_grid_gap(self):
+        row=a.classify("NSE_EQ:1023","2026-11-08",{"close":335.},{},{},{})
+        self.assertEqual(row["classification"],"known_special_session_excluded_from_regular_grid")
+        self.assertEqual(row["special_session"]["expected_cash_cas_continuous_minutes"],55)
+        self.assertFalse(row["official_exchange_close_verified"])
+        conflict=a.classify("NSE_EQ:1023","2026-11-08",{"close":335.},{},{"close":334.},{})
+        self.assertEqual(conflict["classification"],"canonical_daily_conflict_review")
     def test_verified_complete_cas_grid_and_tamper_detection(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp);p=root/"dhan"/"history"/"NSE_EQ"/"1023"/"1m.csv";p.parent.mkdir(parents=True)

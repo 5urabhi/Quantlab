@@ -21,6 +21,12 @@ from workstation_api import service
 
 MAX_FILE_BYTES=512*1024*1024
 IST="Asia/Kolkata"
+SPECIAL_SESSIONS={
+    "2026-11-08":{"kind":"muhurat","cash_cas_continuous_start":"14:20",
+                  "cash_cas_continuous_end":"15:15","expected_cash_cas_continuous_minutes":55,
+                  "source_reference":"NSE/CMTR/76941 dated 2026-10-19",
+                  "source_url":"https://zerodha.com/marketintel/bulletin/461711/muhurat-trading-session-on-account-of-diwali-november-2026/"}
+}
 
 
 def read_source(root,identity,interval,start,stop):
@@ -88,6 +94,8 @@ def classify(identity,day,daily,minute,shared,derived):
         state="stored_intraday_conflict_review"
     elif canonical is not None and d is not None and not same(canonical,d):
         state="canonical_daily_conflict_review"
+    elif day in SPECIAL_SESSIONS and policy.bank_cas_eligible(day,identity):
+        state="known_special_session_excluded_from_regular_grid"
     elif d is None or m is None:
         state="missing_daily_or_complete_minute_evidence"
     elif same(d,m):
@@ -99,7 +107,8 @@ def classify(identity,day,daily,minute,shared,derived):
     return {"classification":state,"daily":daily,"continuous":minute,"shared_daily":shared,
             "shared_intraday_1m":derived,
             "daily_minus_continuous":d-m if d is not None and m is not None else None,
-            "official_exchange_close_verified":False}
+            "official_exchange_close_verified":False,
+            "special_session":SPECIAL_SESSIONS.get(day)}
 
 
 def library_rows(root,start,stop):

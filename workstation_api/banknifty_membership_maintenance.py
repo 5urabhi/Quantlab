@@ -88,12 +88,15 @@ def run(cfg,state,now,stop,pinned_end,*,progress,should_stop):
     index=mp._history("INDEX:BANKNIFTY",dm._local(now).date())["days"]
     dates=sorted(d for d,b in index.items() if scan_start.isoformat()<=d<stop.isoformat()
                  and len(b)==mp.MINUTES and date.fromisoformat(d).weekday()<5)
+    if not dates:
+        return {"state":"partial","reason":"No observed complete regular index sessions in supplemental scope",
+                "repair_dates_attempted":0}
     membership,_,_,conflicts,receipt=features.resolve_membership(dates,scan_start,stop)
     minute,daily,unknown=session_plan(index,membership,scan_start,stop,pinned_stop,daily_start if offhours else stop)
     ids=set(minute)|set(daily)
     if len(ids)>ha.MAX_INSTRUMENTS:raise ValueError("Supplemental universe exceeds bound")
     catalog={r["id"]:r for r in dw.catalog() if r.get("regular_eq") and r.get("trading_symbol_verified") and r.get("exchange_segment")=="NSE_EQ"}
-    budget=[ha.MAX_TOTAL]
+    budget=[ha.MAX_TOTAL];post_budget=[ha.MAX_TOTAL]
     report={"state":"checked","membership_sources":receipt["source_by_date"],
             "missing_membership_dates":unknown,"conflicting_membership_dates":conflicts,
             "minute_expected_sessions":sum(map(len,minute.values())),
@@ -124,21 +127,27 @@ def run(cfg,state,now,stop,pinned_end,*,progress,should_stop):
                 report["daily_missing_before" if interval is None else "minute_missing_before"]+=count
                 limit=min(remaining,dm.MAX_EQUITY_REPAIRS if offhours else dm.LIVE_EQUITY_REPAIRS)
                 report["retryable_member_session_gaps"]+=max(0,len(eligible)-limit)
+                completed=[]
                 for day in eligible[:limit]:
+                    remaining-=1
                     result,marked=attempt(identity,day,interval,state,progress,should_stop)
-                    if marked:remaining-=1;report["repair_dates_attempted"]+=1
+                    if marked:report["repair_dates_attempted"]+=1
                     if result.get("status")!="completed" or result.get("errors"):
                         report["state"]="partial"
                         report["provider_rate_limited"]=any(dm._rate_limit_message(x.get("code")) or dm._rate_limit_message(x.get("summary")) for x in result.get("failure_examples",[]))
                         if report["provider_rate_limited"] or should_stop():return report
                         continue
-                    # Recheck original evidence. A completed batch alone is
-                    # never proof of a recovered observation.
-                    if interval is None:
-                        recovered=day in daily_evidence(row,[day])
+                    completed.append(day)
+                # Reverify once per security, not once per repaired date.
+                # A completed batch alone is not completeness evidence.
+                if completed:
+                    if interval is None:after=daily_evidence(row,completed)
+                    else:after=minute_evidence(identity,completed,post_budget)
+                for day in completed:
+                    if interval is None:recovered=day in after
                     else:
-                        one=minute_evidence(identity,[day],budget)
-                        recovered=len(set(one.get(day,{})) & set(range(policy.cash_bank_minutes(day,identity,row["symbol"]))))==policy.cash_bank_minutes(day,identity,row["symbol"])
+                        expected=policy.cash_bank_minutes(day,identity,row["symbol"])
+                        recovered=len(set(after.get(day,{})) & set(range(expected)))==expected
                     if recovered:
                         report["recovered_daily" if interval is None else "recovered_minute"]+=1
                         report["repaired_sessions"].append({"identity":identity,"session":day,"interval":interval})
