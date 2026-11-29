@@ -210,7 +210,7 @@ def sequence(a,minutes):
     return (100*(seq/a[minutes,3,None,None]-1)).astype(np.float32)
 
 
-def load_membership(dates,start,stop,progress=None):
+def resolve_membership(dates,start,stop):
     """Resolve dated BANKNIFTY constituents in bounded source slices.
     Multiple overlapping manifests must agree on active identity mappings.
     """
@@ -242,6 +242,11 @@ def load_membership(dates,start,stop,progress=None):
         if all(x==versions[0] for x in versions):membership[day]=versions[0]
         else:conflicts.append(day)
     membership,fallback_audit=membership_fallback.supplement(dates,membership,conflicts)
+    return membership,audit,rejected,conflicts,fallback_audit
+
+
+def load_membership(dates,start,stop,progress=None):
+    membership,audit,rejected,conflicts,fallback_audit=resolve_membership(dates,start,stop)
     ids=sorted({identity for values in membership.values() for identity in values.values()})
     if len(ids)>h.MAX_INSTRUMENTS:raise ValueError("Constituent history exceeds bounded universe")
     stocks={};hashes={};failures={};budget=[h.MAX_TOTAL]

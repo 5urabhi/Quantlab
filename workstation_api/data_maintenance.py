@@ -594,7 +594,7 @@ class _Stop:
                 return True
         return False
 
-def _equity_pass(cfg,state,now,stop,progress,should_stop):
+def _pinned_equity_pass(cfg,state,now,stop,progress,should_stop):
     start=_local(now).date()-timedelta(days=cfg["constituent_days"])
     info=pit_index.status()
     # Refresh the existing independently licensed reconstruction, not an NSE
@@ -641,6 +641,34 @@ def _equity_pass(cfg,state,now,stop,progress,should_stop):
             "retryable_member_session_gaps":sum(x.get("retryable_sessions",0) for x in observed.values()),
             "batch_errors":bool(outcome["errors"]),
             "provider_rate_limited":any(_rate_limit_message(x.get("code")) or _rate_limit_message(x.get("summary")) for x in outcome.get("failure_examples",[]))}
+
+def _equity_pass(cfg,state,now,stop,progress,should_stop):
+    # Preserve the pinned historical batch and its original coverage receipt.
+    result=_pinned_equity_pass(cfg,state,now,stop,progress,should_stop)
+    if should_stop() or result.get("provider_rate_limited"):
+        return result
+    from . import banknifty_membership_maintenance as newer
+    try:
+        extra=newer.run(cfg,state,now,stop,result.get("actual_end_exclusive"),
+                        progress=progress,should_stop=should_stop)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+        extra={"state":"blocked","reason":job_safety.scrub(exc)[:200]}
+    result["dated_membership_recovery"]=extra
+    result["provider_rate_limited"]=bool(result.get("provider_rate_limited") or extra.get("provider_rate_limited"))
+    # The new lane does not rewrite the archive's coverage end. Preserve
+    # unresolved pinned evidence and do not claim a fully documented calendar.
+    if (result["state"]=="partial" and result.get("actual_end_exclusive") and
+        result.get("actual_end_exclusive")<stop.isoformat() and
+        result.get("batch_status")=="completed" and not result.get("batch_errors") and
+        not result.get("unresolved") and not result.get("unavailable_sources") and
+        not result.get("observed_member_session_gaps") and extra.get("state")=="checked"):
+        result["state"]="checked"
+    elif result["state"]=="checked" and extra.get("state") not in ("checked","deferred_market_priority"):
+        result["state"]="partial"
+    result["repair_dates_attempted"]=result.get("repair_dates_attempted",0)+extra.get("repair_dates_attempted",0)
+    result["retryable_member_session_gaps"]=result.get("retryable_member_session_gaps",0)+extra.get("retryable_member_session_gaps",0)
+    return result
+
 
 def _panel_pass(cfg,state,now,stop,progress,should_stop):
     """Optional, independently labeled five-bank watchlist.
