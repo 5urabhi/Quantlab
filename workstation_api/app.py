@@ -4322,13 +4322,15 @@ class UnderlyingSessionRepairRequest(BaseModel):
     session: str = Field(min_length=10,max_length=10)
     evidence_identity: str = Field(min_length=1,max_length=80)
     confirm_readonly: bool = False
+    daily: bool = Field(default=False,strict=True)
 
 
 @app.post("/api/dhan/underlying-session-repair")
 def repair_underlying_session(body: UnderlyingSessionRepairRequest):
     from . import underlying_session_repair as repair
     try:
-        repair.validate(body.identity,body.session,body.evidence_identity,body.confirm_readonly)
+        validator=repair.validate_daily if body.daily else repair.validate
+        validator(body.identity,body.session,body.evidence_identity,body.confirm_readonly)
     except (ValueError,TypeError) as exc:
         raise HTTPException(400,job_safety.scrub(exc)) from None
     if not os.getenv("DHAN_ACCESS_TOKEN"):
@@ -4336,7 +4338,8 @@ def repair_underlying_session(body: UnderlyingSessionRepairRequest):
     with JOBS_LOCK:
         if any(task["status"] in {"queued","running"} for task in JOBS.values()):
             raise HTTPException(409,"A local data or research job is already running")
-    return _spawn("dhan_underlying_session_repair",repair.run,body.identity,body.session,
+    runner=repair.run_daily if body.daily else repair.run
+    return _spawn("dhan_underlying_session_repair",runner,body.identity,body.session,
                   body.evidence_identity,body.confirm_readonly)
 
 

@@ -157,3 +157,71 @@ def run(identity,session,evidence,confirm,*,progress=None):
             "identity":identity,"session":session,"batch_id":batch,
             "expected_slots":expected,"observed_slots_before":before,"observed_slots_after":after,
             "missing_slots_after":expected-after,"provider_attempt_is_not_completeness":True}
+
+
+def validate_daily(identity,session,evidence,confirm,*,now=None):
+    """Bounded daily repair uses the same regular-session and provider guards."""
+    if identity not in policy.BANK_CAS_IDENTITIES:
+        raise ValueError("Only reviewed BANKNIFTY equity identities for daily repair")
+    return validate(identity,session,evidence,confirm,now=now)
+
+
+def daily_count(row,start,stop):
+    path=dw._history_file(row,None)
+    sidecar=path.with_suffix(".json")
+    if not path.exists() and not sidecar.exists() and not path.is_symlink() and not sidecar.is_symlink():
+        return 0
+    dhan_checkpoint._read_receipt(sidecar,identity=row["id"],interval=None)
+    try:
+        bars,_=dw._batch_daily_ohlcv(row,None,start,stop)
+    except ValueError as exc:
+        if str(exc).startswith("No cached candles inside batch dates:"):
+            return 0
+        raise
+    if len(bars)!=1 or int(bars["bars"].iloc[0])!=1:
+        raise ValueError("Daily source must contain exactly one observation per session")
+    return 1
+
+
+def run_daily(identity,session,evidence,confirm,*,progress=None):
+    """Retry one absent daily candle, even if its request window is cached.
+
+    The download remains in the canonical history lane. A daily repair has
+    a distinct cooldown key and never changes original minute data.
+    """
+    start,stop=validate_daily(identity,session,evidence,confirm)
+    if not os.getenv("DHAN_ACCESS_TOKEN"):raise ValueError("Connect Dhan locally first")
+    if progress:progress(5,"Verifying regular index session and original daily source")
+    if index_count(evidence,start,stop)!=375:
+        raise ValueError("Regular session evidence is incomplete or changed; rerun audit")
+    row=catalog_identity(identity)
+    before=daily_count(row,start,stop)
+    if before==1:
+        return {"status":"skipped_already_complete","identity":identity,"session":session,"observed_slots":1}
+    key="daily:"+identity+"|"+session
+    now=datetime.now(timezone.utc)
+    state=provider_guard(now)
+    if not dm._attempt_allowed(state.get("repairs",{}),key,now):
+        return {"status":"skipped_cooldown","identity":identity,"session":session}
+    created=dw.create_batch("selected",[identity],[],start.isoformat(),stop.isoformat(),None,False,False,False)
+    batch=created["id"]
+    if progress:progress(15,"Requesting one original daily candle")
+    result=dw.run_batch(batch,repair_dates_by_identity={identity:[session]},
+                        on_request=lambda *_:mark_request(key))
+    if result.get("status")!="completed" or result.get("errors") or result.get("counts",{}).get("failed",0):
+        return {"status":"paused","identity":identity,"session":session,"batch_id":batch,
+                "batch_status":result.get("status")}
+    if progress:progress(90,"Verifying saved daily observation")
+    after=daily_count(row,start,stop)
+    outcome={"status":"complete" if after==1 else "partial_after_attempt",
+             "identity":identity,"session":session,"batch_id":batch,"expected_slots":1,
+             "observed_slots_before":before,"observed_slots_after":after,
+             "missing_slots_after":1-after,"provider_attempt_is_not_completeness":True}
+    if after==1:
+        from . import shared_market_data as shared
+        import sqlite3
+        try:
+            outcome["market_library"]=shared.ingest_cached(row,None,start,stop)
+        except (ValueError,OSError,sqlite3.Error):
+            outcome["market_library"]={"status":"needs_review","original_daily_source_preserved":True}
+    return outcome
