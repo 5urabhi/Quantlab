@@ -1,7 +1,7 @@
 """Reviewed historical NSE weight evidence, isolated from live receipt-time weights.
 
 A public report's first publication and its effective date are distinct from
-local ingestion. Only explicitly reviewed original CSV exports are accepted.
+local ingestion. Reviewed CSV exports and original monthly PDFs are accepted.
 No website scraping, guessed publication times, or current-weight backfills.
 """
 from datetime import date, datetime, time, timedelta, timezone
@@ -127,10 +127,16 @@ def load(*,now=None):
             records.append({**value,"receipt_sha256":p.stem,"retrieved_at":retrieved.isoformat()})
         except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
             rejected[p.name]=str(exc)[:180]
-    return records,{"state":"checked","valid_receipts":len(records),"rejected":rejected}
+    from . import banknifty_pdf_weights as pdf
+    pdf_records,pdf_rejected=pdf.load(now=now)
+    records.extend(pdf_records);rejected.update(pdf_rejected)
+    return records,{"state":"checked","valid_receipts":len(records),"rejected":rejected,
+                    "monthly_pdf_receipts":len(pdf_records),
+                    "publication_supported_receipts":sum(r.get("availability_basis","reviewed_publication")=="reviewed_publication" for r in records),
+                    "local_observation_only_receipts":sum(r.get("availability_basis")=="local_reviewed_observation" for r in records)}
 
 def select(records,day,decision,members):
-    """Research-only: eligible by publication and effective date, not download time."""
+    """Research-only: require effective date and reviewed as-of availability."""
     eligible=[v for v in records
               if date.fromisoformat(v["effective_date"])<=day
               and 0<=(day-date.fromisoformat(v["snapshot_date"])).days<=35

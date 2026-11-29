@@ -74,3 +74,15 @@ Authorized report acquisition, F&O final settlement/OI reconciliation,
 historical corporate-action and calendar evidence, and the actual weight
 archive remain separate tasks. No website scraping or automatic use of
 informational NSE MCP responses as research data.
+
+### Original monthly PDF/ZIP intake
+
+For archives containing the original six-column Nifty Bank constituent PDF (such as October 2026):
+
+```bash
+.venv/bin/python -m scripts.import_banknifty_research_weights \
+  --pdf-archive "$HOME/Downloads/indices_dataOct2026.zip" \
+  --confirm-reviewed
+```
+
+The local Poppler `pdftotext -layout` executable is required. The parser fails closed for unknown layouts and stores the original ZIP/PDF and hash, not just converted weights. Report dates and ZIP timestamps do not establish publication dates. By default, the weight snapshot is eligible only from its reviewed local observation time and the calendar day after the snapshot, subject to exact membership and the existing 35-day age bound. Separately reviewed first-publication evidence can be added with `--published-at` and `--publication-evidence-url`, without changing the earlier original receipt. A historical monthly archive remains an approximate dated snapshot rather than daily weights.

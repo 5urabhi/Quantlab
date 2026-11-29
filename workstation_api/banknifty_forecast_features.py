@@ -279,8 +279,9 @@ def load_membership(dates,start,stop,progress=None):
         snap=archived if use_archive else legacy
         if snap:
             weights[day]={values[s]:w for s,w in snap["weights_pct"].items()}
-            weight_hashes[day]=snap.get("receipt_sha256",snap["source_csv_sha256"])
-            weight_sources[day]="reviewed_publication_asof" if use_archive else "local_receipt_asof"
+            weight_hashes[day]=snap.get("receipt_sha256") or snap["source_csv_sha256"]
+            weight_sources[day]=("reviewed_local_observation_asof" if snap.get("availability_basis")=="local_reviewed_observation"
+                                 else "reviewed_publication_asof") if use_archive else "local_receipt_asof"
     return stocks,membership,weights,{"batches":audit,"rejected_batches":rejected,"conflicting_membership_dates":conflicts,
            "membership_fallback":fallback_audit,
            "membership_days":len(membership),"identities":ids,"source_hashes":hashes,"failures":failures,
