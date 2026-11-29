@@ -88,7 +88,7 @@ def _load_options(rows,wings,progress=None,*,needed_stamps=None,evidence=None,ev
             body=envelope["request"]
             if sync._key(body) not in keys:
                 continue
-            start,stop=map(date.fromisoformat,(body["fromDate"],body["toDate"]))
+            start,stop=map(exp._receipt_date,(body["fromDate"],body["toDate"]))
             if stop<left or start>right:
                 continue
             if envelope.get("source")!=sync.SOURCE or path!=exp._cache_path(body):
@@ -100,7 +100,7 @@ def _load_options(rows,wings,progress=None,*,needed_stamps=None,evidence=None,ev
             hashes[path.stem]=envelope["sha256"]
             if evidence is not None:
                 for day in requested_days:
-                    if body["fromDate"]<=day<=body["toDate"]:
+                    if start.isoformat()<=day<=stop.isoformat():
                         evidence["checked_offsets"][(day,body["drvOptionType"])].add(body["strike"])
             for item in normalized:
                 stamp=item["timestamp_utc"]

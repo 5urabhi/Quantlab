@@ -32,6 +32,7 @@ EXTENDED_AUDIT_POLICY="nse_rolling_session_v1"
 # Process-local planning summaries only; research continues to verify raw receipts.
 _SCAN_ROOT=None
 _SCAN_CACHE={}
+_LEGACY_ACTIVE_SHAPED=object()
 
 
 
@@ -114,14 +115,34 @@ def _verified_summary(path,signature):
     # Other original receipt families share this directory.
     if envelope.get("source")!=SOURCE:
         return None
-    a,last=date.fromisoformat(body["fromDate"]),date.fromisoformat(body["toDate"])
-    b=last+timedelta(days=1)
-    if not a<last or (last-a).days>30 or path!=exp._cache_path(body):
+    a,last=exp._receipt_date(body["fromDate"]),exp._receipt_date(body["toDate"])
+    if not a<last or path!=exp._cache_path(body):
         raise ValueError("Receipt identity mismatch")
     payload=envelope["payload"]
     raw=json.dumps(payload,sort_keys=True,separators=(",",":")).encode()
-    if sha256(raw).hexdigest()!=envelope["sha256"] or not isinstance(payload.get("data"),dict):
+    if sha256(raw).hexdigest()!=envelope["sha256"] or not isinstance(payload,dict):
         raise ValueError("Receipt integrity mismatch")
+    # Earlier writers could label exact active-contract receipts as rolling.
+    # Require the exact active request shape and aligned source arrays before
+    # excluding them. Do not rewrite their metadata or certify their origin.
+    sid=body.get("securityId")
+    if (isinstance(sid,str) and re.fullmatch(r"[0-9]{1,16}",sid)
+            and body==exp._active_body(sid,a,last)):
+        if (last-a).days>366:
+            raise ValueError("Legacy active receipt date bounds")
+        stamps=payload.get("timestamp")
+        if (not isinstance(stamps,list) or len(stamps)>exp.MAX_SOURCE_ROWS
+                or any(not isinstance(payload.get(k),list) or len(payload[k])!=len(stamps)
+                       for k in ("open","high","low","close","volume"))):
+            raise ValueError("Legacy active receipt payload structure")
+        if _signature(path)!=signature or path.is_symlink():
+            raise ValueError("Receipt changed during verification")
+        return _LEGACY_ACTIVE_SHAPED
+    if (last-a).days>30:
+        raise ValueError("Receipt identity mismatch")
+    if not isinstance(payload.get("data"),dict):
+        raise ValueError("Receipt integrity mismatch")
+    b=last+timedelta(days=1)
     rows=exp._normalize(payload,body,full_session=True)
     masks={}
     _record_observed(masks,rows,a,b)
@@ -139,6 +160,8 @@ def receipt_error_reason(exc):
     if isinstance(exc,(TypeError,AttributeError)):return "invalid_structure"
     message=str(exc)
     if message.startswith("Unsafe"):return "unsafe_or_oversized_file"
+    if message=="Invalid receipt calendar date":return "invalid_request_calendar_date"
+    if message.startswith("Legacy active receipt"):return "legacy_active_structure_or_bounds"
     if message=="Receipt identity mismatch":return "request_identity_or_date_bounds"
     if message=="Receipt integrity mismatch":return "payload_hash_or_data_structure"
     if message=="Receipt changed during verification":return "changed_during_scan"
@@ -186,6 +209,10 @@ def _saved_windows(start,stop,wings,*,observed=None,statistics=None,rejections=N
                 summary=_verified_summary(p,signature)
                 _SCAN_CACHE[p.name]=(signature,summary)
             if summary is None:
+                continue
+            if summary is _LEGACY_ACTIVE_SHAPED:
+                if statistics is not None:
+                    statistics["legacy_active_shaped_receipts_excluded"]=statistics.get("legacy_active_shaped_receipts_excluded",0)+1
                 continue
             body,a,b,masks,empty=summary
             key=(body.get("drvOptionType"),body.get("strike"))
@@ -391,6 +418,7 @@ def run(*,start_date,end_date,wings=3,progress=None,fetcher=None,today=None,requ
                     "batch_attempted":attempted,"batch_completed":completed,"new_receipts":downloaded,
                     "rejected_windows":len(rejected_requests),"existing_verified_receipts":reused,
                     "unreadable_receipts_encountered":rejected,
+                    "legacy_active_shaped_receipts_excluded":statistics.get("legacy_active_shaped_receipts_excluded",0),
                     "empty_processed_receipts":empty,"empty_verified_receipts":statistics["empty_verified_receipts"],
                     "observed_session_dates":len({k[2] for k in observed}),
                     "active_receipts_per_minute":round(downloaded*60/elapsed,1) if elapsed>=10 and downloaded else None}

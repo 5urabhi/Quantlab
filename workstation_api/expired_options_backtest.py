@@ -381,6 +381,24 @@ def _save_cache(body: dict, payload: dict, *, wire_request=None) -> None:
     tmp.replace(path)
 
 
+def _receipt_date(value):
+    """Decode the original date-only or legacy midnight request spelling.
+
+    Never truncate arbitrary intraday timestamps or alter the hashed original
+    request. A rolling request still has inclusive calendar-date bounds.
+    """
+    if not isinstance(value,str):
+        raise ValueError("Invalid receipt calendar date")
+    raw=value[:-9] if value.endswith(" 00:00:00") or value.endswith("T00:00:00") else value
+    try:
+        parsed=date.fromisoformat(raw)
+    except ValueError:
+        raise ValueError("Invalid receipt calendar date") from None
+    if raw!=parsed.isoformat():
+        raise ValueError("Invalid receipt calendar date")
+    return parsed
+
+
 def _normalize(payload: dict, body: dict, *, full_session: bool = False) -> list[dict]:
     which = "ce" if body["drvOptionType"] == "CALL" else "pe"
     segment = payload.get("data", {}).get(which)
@@ -398,8 +416,8 @@ def _normalize(payload: dict, body: dict, *, full_session: bool = False) -> list
             raise ValueError(f"Dhan expired-options {key} history does not align with timestamps")
     rows = []
     previous = None
-    lower = date.fromisoformat(body["fromDate"])
-    upper = date.fromisoformat(body["toDate"])  # Dhan rolling endpoint is inclusive
+    lower = _receipt_date(body["fromDate"])
+    upper = _receipt_date(body["toDate"])  # Dhan rolling endpoint is inclusive
     for index, epoch in enumerate(stamps):
         try:
             timestamp = datetime.fromtimestamp(float(epoch), tz=timezone.utc)

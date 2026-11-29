@@ -1,4 +1,5 @@
 import unittest
+import json
 from datetime import date,datetime,timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,49 @@ class OptionsHistorySyncTests(unittest.TestCase):
         self.p.start()
         self.addCleanup(self.p.stop)
         self.today=date(2026,11,26)
+
+    def test_legacy_midnight_rolling_receipt_preserves_hash_and_coverage(self):
+        a,b=date(2026,10,1),date(2026,10,2)
+        body=exp._request_body(a,b,"MONTH",0,"ATM","CALL")
+        body.update(fromDate="2026-10-01 00:00:00",toDate="2026-10-02 00:00:00")
+        stamp=datetime(2026,10,2,4,0,tzinfo=timezone.utc).timestamp()
+        payload={"data":{"ce":{"timestamp":[stamp],"open":[100],"high":[101],"low":[99],"close":[100],"strike":[55000],"volume":[10]}}}
+        exp._save_cache(body,payload)
+        path=exp._cache_path(body);before=path.read_bytes()
+        seen={}
+        coverage,reused,rejected=sync._saved_windows(a,b+sync.timedelta(days=1),0,observed=seen)
+        self.assertEqual((reused,rejected),(1,0))
+        self.assertEqual(coverage[("CALL","ATM")],[(a,b+sync.timedelta(days=1))])
+        self.assertEqual(seen[("CALL","ATM","2026-10-02")].bit_count(),1)
+        self.assertEqual(path.read_bytes(),before)
+        self.assertEqual(exp._get_cached(body),payload)
+
+    def test_legacy_active_shape_excluded_not_counted_as_rolling(self):
+        a,b=date(2026,10,1),date(2026,10,2)
+        body=exp._active_body("12345",a,b)
+        payload={k:[] for k in ("timestamp","open","high","low","close","volume")}
+        exp._save_cache(body,payload)
+        path=exp._cache_path(body)
+        item=json.loads(path.read_text());item["source"]=sync.SOURCE
+        path.write_text(json.dumps(item));before=path.read_bytes()
+        stats={"empty_verified_receipts":0};seen={}
+        coverage,reused,rejected=sync._saved_windows(a,b,0,observed=seen,statistics=stats)
+        self.assertEqual((reused,rejected),(0,0))
+        self.assertEqual(stats["legacy_active_shaped_receipts_excluded"],1)
+        self.assertFalse(coverage);self.assertFalse(seen)
+        self.assertEqual(path.read_bytes(),before)
+        item["payload"]["close"]=[1];path.write_text(json.dumps(item))
+        errors=[]
+        _,_,rejected=sync._saved_windows(a,b,0,rejections=errors)
+        self.assertEqual(rejected,1)
+        self.assertEqual(errors[0]["reason"],"payload_hash_or_data_structure")
+
+    def test_receipt_date_does_not_truncate_intraday_or_ambiguous_strings(self):
+        self.assertEqual(exp._receipt_date("2026-11-06"),date(2026,11,6))
+        self.assertEqual(exp._receipt_date("2026-11-06 00:00:00"),date(2026,11,6))
+        self.assertEqual(exp._receipt_date("2026-11-06T00:00:00"),date(2026,11,6))
+        for raw in ("2026-11-06 09:15:00","2026-11-06T00:00:00+05:30","20261106","2026-11-06 ",None):
+            with self.assertRaises(ValueError):exp._receipt_date(raw)
 
     def test_preview_excludes_active_series_and_bounds_year(self):
         p=sync.preview("2025-11-26","2026-11-25",3,self.today)
