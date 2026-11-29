@@ -4,7 +4,7 @@ from datetime import date,datetime,timedelta,timezone
 import json
 from pathlib import Path
 import uuid
-from workstation_api import banknifty_eod_reference as eod,service
+from workstation_api import banknifty_eod_reference as eod,banknifty_identity_reference as ids,service
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -14,11 +14,18 @@ def main():
     add.add_argument("--session",required=True)
     add.add_argument("--source-url",required=True)
     add.add_argument("--confirm-reviewed",action="store_true")
+    master=sub.add_parser("import-dhan-master",help="Archive original detailed Dhan identity evidence without replacing compact master")
+    master.add_argument("file",type=Path)
+    master.add_argument("--confirm-reviewed",action="store_true")
     check=sub.add_parser("reconcile",help="Read-only source comparison")
     check.add_argument("--from-date",required=True)
     check.add_argument("--to-date",required=True,help="End exclusive")
     sub.add_parser("status",help="Recent 45 calendar days of reference availability")
     a=p.parse_args()
+    if a.command=="import-dhan-master":
+        r=ids.import_file(a.file,confirmed=a.confirm_reviewed)
+        print(json.dumps({k:v for k,v in r.items() if k!="rows"}|{"bank_identities":len(r["rows"]),"identities":r["rows"]},indent=2))
+        return
     if a.command=="import":
         r=eod.import_file(a.file,a.session,a.source_url,confirmed=a.confirm_reviewed)
         print(json.dumps({k:v for k,v in r.items() if k!="rows"}|{"bank_rows":len(r["rows"])},indent=2))

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from . import (service,nse_source_automation as intake,banknifty_research_weights as weights,
                nse_session_policy as policy,dhan_workspace as dw,dhan_checkpoint as checkpoint,
-               shared_market_data as shared,job_safety)
+               shared_market_data as shared,job_safety,banknifty_identity_reference as identities)
 
 IST=ZoneInfo("Asia/Kolkata")
 VERSION="reviewed_nse_cm_udiff_v1"
@@ -279,18 +279,28 @@ def reconcile(start,stop,*,now=None):
     if not records:return result
     groups=versions(records)
     catalog=dw.catalog()
+    try:
+        reference=identities.load(now=now)
+        result["dhan_identity_reference"]={"state":"available" if reference else "not_available",
+                "source_sha256":reference["source_sha256"] if reference else None,
+                "bank_identities":len(reference["rows"]) if reference else 0,
+                "historical_identity_certified":False}
+    except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
+        reference=None
+        result["dhan_identity_reference"]={"state":"unverified","reason":job_safety.scrub(exc)[:160]}
     candidates=defaultdict(list)
-    for row in catalog:
+    for row in identities.enrich(catalog,reference):
         if (row["id"] in policy.BANK_CAS_IDENTITIES and row.get("symbol")==policy.BANK_CAS_IDENTITIES[row["id"]]
                 and row.get("trading_symbol_verified") and row.get("series")=="EQ"
                 and ISIN.fullmatch(row.get("isin",""))):
             candidates[(row["symbol"],row["isin"])].append(row)
     wanted={ (x["symbol"],x["isin"]) for g in groups.values() for v in g["versions"] for x in v["rows"].values()}
-    local={};errors={}
+    local={};errors={};mapping_evidence={}
     for key in wanted:
         rows=candidates.get(key,[])
         if len(rows)!=1:continue
         row=rows[0]
+        mapping_evidence[key]={k:row.get(k) for k in ("identity_evidence","identity_reference_sha256","identity_reference_first_observed_utc")}
         try:
             source=dw._history_file(row,None)
             sidecar=source.with_suffix(".json")
@@ -324,6 +334,7 @@ def reconcile(start,stop,*,now=None):
             identity,daily=local[key]
             result["rows"].append({"session":day,"symbol":symbol,"identity":identity,"receipt_id":latest["receipt_id"],
                     "identity_mapping":"current_catalog_exact_symbol_isin_eq_not_historical_master_certification",
+                    **mapping_evidence[key],
                     **compare_row(reference,daily.get(day),canonical.get((identity,day)),continuous.get((identity,day)))})
     result["summary"]={"comparisons":dict(Counter(r["state"] for r in result["rows"])),
                        "shared_daily":dict(Counter(r.get("shared_daily_state","not_compared") for r in result["rows"])),
