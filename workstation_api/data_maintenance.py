@@ -693,6 +693,12 @@ def _equity_pass(cfg,state,now,stop,progress,should_stop):
         result["state"]="partial"
     result["repair_dates_attempted"]=result.get("repair_dates_attempted",0)+extra.get("repair_dates_attempted",0)
     result["retryable_member_session_gaps"]=result.get("retryable_member_session_gaps",0)+extra.get("retryable_member_session_gaps",0)
+    if safe_window(now) and not should_stop() and not result.get("provider_rate_limited"):
+        from . import banknifty_eod_reference as eod
+        try:
+            result["official_eod_reference"]=eod.maintenance_summary(stop)
+        except (ValueError,OSError,TypeError,KeyError,RuntimeError,eod.sqlite3.Error) as exc:
+            result["official_eod_reference"]={"state":"blocked","reason":job_safety.scrub(exc)[:160]}
     return result
 
 
