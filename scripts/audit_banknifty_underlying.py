@@ -1,0 +1,499 @@
+"""Receipt-backed BANKNIFTY spot audit. No option IO, model training or orders.
+
+Audit original regular-comparison slots, dated constituent evidence, causal
+feature samples and local global archive. Repair is a separate opt-in bounded
+loopback workflow; never infer a missing trading day from a weekday alone.
+"""
+from collections import Counter
+from datetime import date, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+import argparse
+import csv
+import io
+import json
+import re
+import resource
+import time
+import uuid
+
+import numpy as np
+
+from scripts import benchmark_market_dynamics as d
+from scripts import market_dynamics_history as hist
+from workstation_api import (service, historical_alpha as h,
+    banknifty_forecast_features as f, nse_session_policy as policy,
+    dhan_checkpoint, intraday_parquet as pq, cockpit_sources, index_spot)
+
+VERSION="banknifty_underlying_audit_v1"
+TARGET="INDEX:BANKNIFTY"
+INDICES=(TARGET,*f.PEERS)
+IDENTITY=re.compile(r"(?:NSE_EQ|BSE_EQ):[0-9]{1,12}")
+MINUTES=375
+PARTS=("training","validation","evaluation")
+FEATURE_NAMES=(*d.ASSET_FIELDS,"session_vwap_proxy_distance_pct","session_log_volume")
+
+
+def save(path,value):
+    from scripts.prepare_banknifty_data import save_json
+    save_json(path,value)
+
+
+def valid(a,n=MINUTES):
+    if a is None:return np.zeros(n,bool)
+    x=a[:n,:4]
+    return (np.isfinite(x).all(axis=1)&(x>0).all(axis=1)&
+            (x[:,1]>=np.maximum.reduce(x[:,[0,2,3]],axis=1))&
+            (x[:,2]<=np.minimum.reduce(x[:,[0,1,3]],axis=1)))
+
+
+def minutes_for(identity,day):
+    return policy.cash_bank_minutes(day,identity) if IDENTITY.fullmatch(identity) else MINUTES
+
+
+def missing_ranges(mask):
+    ix=np.flatnonzero(~mask)
+    if not len(ix):return []
+    runs=np.split(ix,np.flatnonzero(np.diff(ix)>1)+1)
+    return [[int(r[0]),int(r[-1])+1] for r in runs]
+
+
+def clock(m):
+    m+=9*60+15
+    return f"{m//60:02d}:{m%60:02d}"
+
+
+def reviewed_calendar(path,start,stop,label):
+    if path is None:return {},{"state":"observed_session_evidence_only"}
+    if not label or path.is_symlink() or not path.is_file() or path.stat().st_size>250000:
+        raise ValueError("Supply bounded reviewed calendar CSV and source label")
+    raw=path.read_bytes();reader=csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+    if reader.fieldnames!=["session_date","state"]:
+        raise ValueError("Calendar columns: session_date,state; REGULAR/CLOSED/SPECIAL")
+    states={}
+    for row in reader:
+        day=date.fromisoformat(row["session_date"]).isoformat()
+        if None in row or day in states or row["state"] not in ("REGULAR","CLOSED","SPECIAL"):
+            raise ValueError("Invalid or duplicate reviewed calendar row")
+        states[day]=row["state"]
+    required={(start+timedelta(days=i)).isoformat() for i in range((stop-start).days)}
+    if set(states)!=required:raise ValueError("Reviewed calendar must cover every requested date")
+    return states,{"state":"user_reviewed_not_independently_certified","source":label[:300],
+                   "sha256":sha256(raw).hexdigest()}
+
+
+def session_evidence(indices,start,stop,calendar):
+    target=indices.get(TARGET,{})
+    observed=set().union(*(set(s) for s in indices.values()))
+    complete_peer={day for name,source in indices.items() if name!=TARGET
+                   for day,a in source.items() if valid(a).all()}
+    # A partial target is evidence of market activity, not of the full
+    # regular schedule. Complete peer/target or reviewed REGULAR is stronger.
+    regular=set();unknown=[];special=[];contradictions=[];reasons={}
+    for i in range((stop-start).days):
+        day=start+timedelta(days=i);key=day.isoformat()
+        if key in calendar:
+            state=calendar[key]
+            if state=="REGULAR":regular.add(key);reasons[key]="reviewed_regular"
+            elif key in observed:
+                special.append(key)
+                if state=="CLOSED":contradictions.append(key)
+            continue
+        if day.weekday()>=5:
+            if key in observed:special.append(key)
+            continue
+        if valid(target.get(key)).all() or key in complete_peer:
+            regular.add(key);reasons[key]="observed_complete_index_or_peer"
+        else:
+            unknown.append(key)
+    return sorted(regular),{"regular_expected_dates":sorted(regular),
+        "regular_evidence_by_date":reasons,"unclassified_weekdays":unknown,
+        "observed_nonregular_or_special_dates":special,"calendar_conflicts":contradictions,
+        "partial_target_dates_without_regular_evidence":sorted(set(target)&set(unknown)),
+        "note":"Observed complete regular-comparison index/peer sessions are evidence, not a certified exchange calendar. Unknown weekdays and special sessions are excluded from automatic repairs."}
+
+
+def read_index(identity,start,stop):
+    try:
+        bars,hashes,errors=h.shared_index_sources(start,stop,[h.MAX_TOTAL],identity=identity)
+        return {day:f.dense(rows) for day,rows in bars.items()},{"state":"verified",
+                    "source_hashes":hashes,"rejected_receipts":errors}
+    except (ValueError,OSError,KeyError,TypeError,OverflowError,csv.Error) as exc:
+        # If receipts exist but none can be used, don't classify as a clean
+        # missing source: their bytes/identity may require manual review.
+        candidates=cockpit_sources._candidates(identity)
+        return {},{"state":"unverified" if candidates else "absent",
+                   "reason":type(exc).__name__,"source_hashes":{}}
+
+
+def equity_ids(membership):
+    ids={identity for values in membership.values() for identity in values.values()}
+    root=service.DATA/"dhan"/"history"
+    if root.is_symlink():raise ValueError("Unsafe equity history root")
+    for segment in ("NSE_EQ","BSE_EQ"):
+        path=root/segment
+        if path.is_symlink():raise ValueError("Unsafe equity history segment")
+        if not path.is_dir():continue
+        for child in path.iterdir():
+            key=segment+":"+child.name
+            if IDENTITY.fullmatch(key) and child.is_dir() and not child.is_symlink() and (
+                    (child/"1m.csv").exists() or (child/"1m.json").exists()):
+                ids.add(key)
+    if len(ids)>hist.MAX_EQUITIES:raise ValueError("Underlying equity audit exceeds bounded universe")
+    return sorted(ids)
+
+
+def read_equity(identity,start,stop,reused=None,expected_sha=None):
+    try:
+        path,sidecar=pq._raw(identity)
+        if path.parent.is_symlink() or sidecar.parent.is_symlink():raise ValueError("Unsafe equity directory")
+        if not path.exists() and not sidecar.exists():return {},{"state":"absent"}
+        receipt=dhan_checkpoint._read_receipt(sidecar,identity=identity,interval=1)
+        if reused is not None and expected_sha==receipt["sha256"] and path.is_file():
+            # Earlier load_membership verified these exact original bytes.
+            source=reused
+        else:
+            rows=h._read_file(path,receipt["sha256"],start,stop,[h.MAX_TOTAL],receipt["rows"])
+            source={day:f.dense(bars) for day,bars in rows.items()}
+        # Recheck content hash for reused evidence to detect concurrent mutation.
+        if reused is not None and expected_sha==receipt["sha256"] and dhan_checkpoint.digest(path)!=expected_sha:
+            raise ValueError("Source changed after membership read")
+        return source,{"state":"verified","sha256":receipt["sha256"],"receipt_rows":receipt["rows"],
+            "checked_request_ranges":receipt["coverage"],"rejected_provider_bars":receipt.get("rejected_provider_bars"),
+            "minute_adjustment_convention":"not_verified_by_original_candle_receipt",
+            "note":"Price/volume source integrity is distinct from corporate-action and total-return adjustment verification."}
+    except (ValueError,OSError,KeyError,TypeError,OverflowError,csv.Error) as exc:
+        return {},{"state":"unverified","reason":type(exc).__name__}
+
+
+def partition_days(target):
+    dates=sorted(day for day,a in target.items() if date.fromisoformat(day).weekday()<5 and valid(a).any())
+    try:
+        return {name:list(group) for name,group in zip(PARTS,hist.full_splits(dates))}
+    except ValueError:
+        return {"unpartitioned":dates}
+
+
+def summarize_rows(identity,source,expected,parts,meta):
+    rows=[];totals={};expected=set(expected)
+    # Never infer a nonmember listing interval from today's catalog. The
+    # denominator for those equities is their observed regular days only.
+    for day in sorted(expected|set(source)):
+        n=minutes_for(identity,day);a=source.get(day);mask=valid(a,n)
+        actual=int(mask.sum());wanted=day in expected
+        volume=int((np.isfinite(a[:n,4])&(a[:n,4]>=0)&mask).sum()) if a is not None else 0
+        positive=int(((a[:n,4]>0)&mask).sum()) if a is not None else 0
+        scope=next((p for p,ds in parts.items() if day in ds),"outside_target_partitions")
+        state=("not_verified" if meta["state"]=="unverified" else
+               "complete" if actual==n else "partial" if actual else "missing") if wanted else "observed_outside_expected"
+        gaps=missing_ranges(mask) if wanted and meta["state"]!="unverified" else []
+        rows.append({"identity":identity,"session":day,"partition":scope,"expected":wanted,
+                     "scheduled_slots":n if wanted else None,"observed_slots":actual if meta["state"]!="unverified" else None,
+                     "volume_slots":volume,"positive_volume_slots":positive,
+                     "missing_ranges_slots_end_exclusive":gaps,
+                     "missing_ranges_ist_end_exclusive":[[clock(x),clock(y)] for x,y in gaps],
+                     "state":state})
+        item=totals.setdefault(scope,Counter())
+        if wanted:
+            item["expected_sessions"]+=1;item["scheduled_slots"]+=n
+            item[state+"_sessions"]+=1
+            if meta["state"]!="unverified":
+                item["observed_slots"]+=actual;item["missing_slots"]+=n-actual
+                item["volume_slots"]+=volume;item["positive_volume_slots"]+=positive
+        elif actual:item["observed_outside_expected_sessions"]+=1
+    for item in totals.values():
+        den=item["scheduled_slots"];unverified=item["not_verified_sessions"]>0
+        item["coverage_fraction"]=None if not den or unverified else item["observed_slots"]/den
+    seen=sorted(day for day,a in source.items() if valid(a,minutes_for(identity,day)).any())
+    return {"first_observed":seen[0] if seen else None,"last_observed":seen[-1] if seen else None,
+            "observed_sessions":len(seen),"partitions":{k:dict(v) for k,v in totals.items()}},rows
+
+
+def anomaly_flags(identity,source):
+    """Large discontinuities for review, not diagnosed corporate actions."""
+    result=[];previous=None;total=0
+    for day,a in sorted(source.items()):
+        n=minutes_for(identity,day);mask=valid(a,n);ix=np.flatnonzero(mask)
+        if not len(ix):continue
+        if previous and mask[0] and (date.fromisoformat(day)-date.fromisoformat(previous[0])).days<=7:
+            change=float(a[0,0]/previous[1]-1)
+            if abs(change)>=.2:
+                total+=1
+                if len(result)<200:result.append({"session":day,"kind":"large_inter_session_gap","return_fraction":change})
+        contiguous=ix[1:][np.diff(ix)==1]
+        for j in contiguous:
+            move=float(a[j,3]/a[j-1,3]-1)
+            if abs(move)>=.1:
+                total+=1
+                if len(result)<200:result.append({"session":day,"minute":clock(int(j)),
+                             "kind":"large_adjacent_close_change","return_fraction":move})
+        previous=(day,float(a[n-1,3])) if mask[-1] else None
+    return {"flag_count":total,"examples":result,"adjustment_certified":False,
+            "note":"Review against dated official corporate actions, provider adjustment convention and security identity; no automatic price adjustment or data deletion."}
+
+
+def feature_sample(identity,source,parts):
+    """Deterministic per-partition samples: independent EMA/CPR and prefix check.
+
+    This is sampled numerical QA, not an exhaustive feature certification.
+    """
+    out={};col={key:i for i,key in enumerate(d.ASSET_FIELDS)}
+    for name,dates in parts.items():
+        eligible=[day for day in dates if day in source and valid(source[day],minutes_for(identity,day)).any()]
+        chosen=sorted({eligible[i] for i in (0,len(eligible)//2,len(eligible)-1)}) if eligible else []
+        counts=np.zeros(len(FEATURE_NAMES),dtype=np.int64);failures=[];observed=0;checks=0
+        for day in chosen:
+            a=source[day];n=minutes_for(identity,day)
+            prev=d.direction.prior_weekday(day);q=minutes_for(identity,prev);prior=source.get(prev)
+            values=d.full_asset_features(a,prior,[],n=n,q=q)
+            d.add_clock_context(values,a,day,None,n)
+            vw=d.session_volume_features(a,n)
+            packed=np.column_stack((values,vw))
+            counts+=np.isfinite(packed).sum(axis=0);observed+=int(valid(a,n).sum())
+            try:
+                present=valid(a,n);np.testing.assert_array_equal(values[:n,0]>0,present)
+                full_prior=valid(prior,q).all()
+                # Compare recursive EMA to independently evaluated close path.
+                ix=np.flatnonzero(present)
+                for run in np.split(ix,np.flatnonzero(np.diff(ix)>1)+1):
+                    if not len(run):continue
+                    c=a[run,3]
+                    for span in d.EMA:
+                        history=np.r_[prior[:q,3],c] if run[0]==0 and full_prior else c
+                        e=float(history[0]);series=[]
+                        for p in history:
+                            e=e+(float(p)-e)*2/(span+1);series.append(e)
+                        np.testing.assert_allclose(values[run,col[f"ema{span}_distance_pct"]],
+                                100*(c-np.array(series[-len(c):]))/c,rtol=2e-5,atol=2e-5)
+                    if full_prior:
+                        pivot=(prior[:q,1].max()+prior[:q,2].min()+prior[q-1,3])/3
+                        np.testing.assert_allclose(values[run,col["cpr_pivot_distance_pct"]],
+                                100*(c-pivot)/c,rtol=2e-5,atol=2e-5)
+                for cut in (14,59,179):
+                    if cut>=n:continue
+                    truncated=a.copy();truncated[cut+1:]=np.nan
+                    part=d.full_asset_features(truncated,prior,[],n=n,q=q)
+                    d.add_clock_context(part,truncated,day,None,n)
+                    pv=d.session_volume_features(truncated,n)
+                    np.testing.assert_allclose(packed[:cut+1],np.column_stack((part,pv))[:cut+1],
+                                               equal_nan=True,rtol=2e-5,atol=2e-5)
+                    checks+=1
+            except (AssertionError,ValueError,KeyError) as exc:
+                failures.append({"session":day,"error":str(exc)[:240]})
+        out[name]={"sampled_dates":chosen,"observed_sample_minutes":observed,"prefix_checks":checks,
+                   "finite_feature_counts":dict(zip(FEATURE_NAMES,counts.tolist())),"failures":failures,
+                   "state":"failed" if failures else "sample_pass" if chosen else "unsupported",
+                   "note":"No full historical feature grid or daily-memory assembly; earlier-session summaries requiring longer history are not evaluated in this sample."}
+    return out
+
+
+def member_alignment(membership,weights,regular,target,stocks,parts):
+    out={};daily={}
+    for day in regular:
+        active=set(membership.get(day,{}).values());mask=valid(target.get(day))
+        expected=np.zeros(MINUTES,int);seen=np.zeros(MINUTES,int)
+        for identity in active:
+            n=minutes_for(identity,day);expected[:n]+=1;seen[:n]+=valid(stocks.get(identity,{}).get(day),n)
+        w=weights.get(day,{})
+        verified=bool(active and set(w)==active and np.isfinite(list(w.values())).all() and
+                      min(w.values())>=0 and sum(w.values())>0)
+        full=mask&(expected>0)&(seen==expected)
+        sufficient=mask&(expected>0)&(seen>=.8*expected)&(seen>=3)
+        record={"member_count":len(active),"membership_documented":bool(active),"weights_supported":verified,
+                "target_observed_slots":int(mask.sum()),"scheduled_member_slots":int(expected.sum()),
+                "observed_member_slots":int(seen.sum()),"all_members_synchronized_target_slots":int(full.sum()),
+                "at_least_80pct_members_target_slots":int(sufficient.sum()),
+                "weighted_all_member_target_slots":int(full.sum()) if verified else 0}
+        daily[day]=record
+    for name,dates in parts.items():
+        rows=[daily[day] for day in dates if day in daily];sums=Counter()
+        for row in rows:sums.update(row)
+        sums["regular_sessions"]=len(rows)
+        den=sums["target_observed_slots"]
+        sums["member_coverage_80pct_fraction"]=sums["at_least_80pct_members_target_slots"]/den if den else None
+        sums["all_member_coverage_fraction"]=sums["all_members_synchronized_target_slots"]/den if den else None
+        out[name]=dict(sums)
+    return {"partitions":out,"by_session":daily}
+
+
+def global_support(start,stop,target,parts,progress):
+    try:
+        archive=hist.load_global(start,stop,sorted(target),progress)
+        out={}
+        # Five-minute completed anchors + last observed minute, using exact
+        # same available-at loader as V3. Not a full-minute coverage claim.
+        for name,dates in parts.items():
+            counts=np.zeros(len(archive.names),np.int64);overnight=0;total=0;sessions=0
+            for day in dates:
+                if day not in target:continue
+                ix=np.flatnonzero(valid(target[day]))
+                if not len(ix):continue
+                sample=np.unique(np.r_[ix[(ix+1)%5==0],ix[-1]])
+                block,_,_,known=archive.features(day,sample)
+                counts+=np.isfinite(block[sample]).sum(axis=0);total+=len(sample);sessions+=1;overnight+=int(known)
+            out[name]={"sampled_completed_anchors":total,"sessions":sessions,"overnight_supported_sessions":overnight,
+                       "finite_feature_counts":dict(zip(archive.names,counts.tolist()))}
+        return {"state":archive.evidence.get("state"),"partitions":out,
+                "receipt_hashes":sorted(archive.receipts),"note":"Sampled archive availability, not historical live receipt proof."}
+    except (ValueError,OSError,RuntimeError,KeyError,TypeError) as exc:
+        return {"state":"unverified","reason":type(exc).__name__}
+
+
+def repair_plan(rows,regular,target):
+    # Only target/peers and dated BANKNIFTY members. No nonmember, unknown
+    # session, corrupt source or option repairs. One exact session per job.
+    result=[]
+    for row in rows:
+        if row["state"] not in ("partial","missing") or not row["expected"] or row["session"] not in regular:continue
+        identity=row["identity"];day=row["session"]
+        if IDENTITY.fullmatch(identity) and not valid(target.get(day)).all():continue
+        result.append({"identity":identity,"session":day,"missing_slots":row["scheduled_slots"]-row["observed_slots"],
+                       "missing_ranges_ist_end_exclusive":row["missing_ranges_ist_end_exclusive"]})
+    return sorted(result,key=lambda r:(0 if r["identity"]==TARGET else 1 if IDENTITY.fullmatch(r["identity"]) else 2,
+                                     -date.fromisoformat(r["session"]).toordinal(),r["identity"]))
+
+
+def run_audit(start,stop,calendar,calendar_meta,progress=print,*,include_global=True):
+    indices={};meta={}
+    for identity in INDICES:
+        progress("AUDIT "+identity);indices[identity],meta[identity]=read_index(identity,start,stop)
+    target=indices[TARGET];regular,cal=session_evidence(indices,start,stop,calendar)
+    parts=partition_days(target);dates=sorted(set(regular)|set(target))
+    if not dates:raise ValueError("No supported underlying session evidence")
+    # Reuse verified point-in-time mappings, not current constituent list.
+    stocks,membership,weights,bank_meta=f.load_membership(dates,start,stop,progress)
+    all_rows=[];sources={}
+    for identity in INDICES:
+        stats,rows=summarize_rows(identity,indices[identity],regular,parts,meta[identity])
+        sources[identity]={**meta[identity],**stats,"feature_sample":feature_sample(identity,indices[identity],parts),
+                           "discontinuities":anomaly_flags(identity,indices[identity])}
+        all_rows.extend(rows)
+    for identity in equity_ids(membership):
+        progress("AUDIT "+identity)
+        data,evidence=read_equity(identity,start,stop,stocks.get(identity),bank_meta.get("source_hashes",{}).get(identity))
+        # Only dated constituent sessions are expected. Nonmember raw
+        # histories are inventoried but never presumed incomplete.
+        expected=[day for day in regular if identity in membership.get(day,{}).values()]
+        stats,rows=summarize_rows(identity,data,expected,parts,evidence)
+        sources[identity]={**evidence,**stats,"documented_member_sessions":len(expected),
+                           "feature_sample":feature_sample(identity,data,parts),
+                           "discontinuities":anomaly_flags(identity,data)}
+        all_rows.extend(rows)
+        if expected:stocks[identity]=data
+    alignment=member_alignment(membership,weights,regular,target,stocks,parts)
+    member_days=sorted(set(regular)&set(membership))
+    report={"version":VERSION,"from_inclusive":start.isoformat(),"to_exclusive":stop.isoformat(),
+            "calendar":{**calendar_meta,**cal},"partitions":parts,
+            "sources":sources,"membership":bank_meta,
+            "missing_membership_regular_dates":sorted(set(regular)-set(membership)),
+            "missing_weights_member_dates":[day for day in member_days if not alignment["by_session"][day]["weights_supported"]],
+            "member_alignment":alignment,"global":global_support(start,stop,target,parts,progress) if include_global else {"state":"not_requested"},
+            "repair_plan":repair_plan(all_rows,set(regular),target),
+            "feature_sample_failures":sum(len(x["failures"]) for s in sources.values() for x in s["feature_sample"].values()),
+            "training_ready":False,"options":"excluded_no_option_read_or_download","trade_qualified":False,
+            "limitations":["No certified exchange calendar unless supplied and independently reviewed.",
+                "No verified point-in-time corporate-action adjustment convention; flagged changes need review.",
+                "Feature checks are deterministic sampled EMA/CPR and causal prefix tests, not exhaustive feature coverage.",
+                "Only observed/index-supported regular comparison windows; other cash session policy/listing gaps remain review items.",
+                "No futures or option inputs, no model fitting or order routing."]}
+    return report,all_rows
+
+
+def write_rows(path,rows):
+    from scripts.run_banknifty_candle_forecast import write_atomic
+    def write(fh):
+        writer=csv.DictWriter(fh,fieldnames=list(rows[0]))
+        writer.writeheader()
+        for row in rows:writer.writerow({k:json.dumps(v) if isinstance(v,list) else v for k,v in row.items()})
+    if rows:write_atomic(path,write)
+
+
+def print_summary(report,path):
+    summary={"state":report.get("state"),"regular_expected_sessions":len(report["calendar"]["regular_expected_dates"]),
+             "unclassified_weekdays":len(report["calendar"]["unclassified_weekdays"]),
+             "sources":len(report["sources"]),"target":report["sources"][TARGET]["partitions"],
+             "missing_membership_dates":len(report["missing_membership_regular_dates"]),
+             "missing_weights_dates":len(report["missing_weights_member_dates"]),
+             "member_alignment":report["member_alignment"]["partitions"],
+             "feature_sample_failures":report["feature_sample_failures"],"repair_candidates":len(report["repair_plan"]),
+             "global":report["global"]["state"],"training_ready":False}
+    print("UNDERLYING AUDIT "+json.dumps(summary,sort_keys=True),flush=True)
+    print("REPORT "+str(path),flush=True)
+
+
+def repair(report,limit,root,flush):
+    from scripts import prepare_banknifty_data as prep
+    prep.require_offhours()
+    health=prep.api("/api/health")
+    if not health.get("ok") or health.get("mode")!="local" or health.get("read_only_market_data") is not True or health.get("broker_orders_enabled") is not False:
+        raise prep.Pause("Expected local read-only workstation")
+    status=prep.api("/api/dhan/credentials/check")
+    if not status.get("ok"):raise prep.Pause("Renew Dhan credentials locally first")
+    attempts=[]
+    # Old expired provider windows aren't recoverable through the current
+    # active-instrument five-year API. Keep them reported, not retried.
+    cutoff=datetime.now(h.IST).date()-timedelta(days=365*5)
+    report["repair_attempts"]=attempts
+    eligible=[r for r in report["repair_plan"] if date.fromisoformat(r["session"])>=cutoff]
+    for item in eligible[:limit]:
+        prep.require_offhours()
+        record={**item};attempts.append(record);flush()
+        try:
+            prep.job("/api/dhan/underlying-session-repair",
+                     {"identity":item["identity"],"session":item["session"],"confirm_readonly":True},
+                     record,flush,parallel_live=False)
+        except prep.Failed as exc:
+            record.update(state="failed_review_required",reason=str(exc));flush()
+            break
+    return attempts
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--shared-root",type=Path,default=service.ROOT)
+    ap.add_argument("--from-date");ap.add_argument("--to-date")
+    ap.add_argument("--years",type=int,choices=(1,2,3,4,5),default=5)
+    ap.add_argument("--calendar-csv",type=Path);ap.add_argument("--calendar-source")
+    ap.add_argument("--skip-global",action="store_true")
+    ap.add_argument("--repair",action="store_true");ap.add_argument("--confirm-reviewed",action="store_true")
+    ap.add_argument("--max-repair-sessions",type=int,default=12)
+    args=ap.parse_args()
+    if args.repair and not args.confirm_reviewed:ap.error("--repair requires --confirm-reviewed")
+    if not 1<=args.max_repair_sessions<=30:ap.error("Repair limit is 1–30 exact session jobs")
+    root=args.shared_root.resolve();service.DATA=root/"data"
+    if not service.DATA.is_dir():ap.error("Original shared data directory unavailable")
+    today=datetime.now(h.IST).date();stop=date.fromisoformat(args.to_date) if args.to_date else today
+    start=date.fromisoformat(args.from_date) if args.from_date else stop-timedelta(days=365*args.years)
+    if not 0<(stop-start).days<=hist.MAX_HISTORY_DAYS or stop>today:ap.error("Use completed bounded date range")
+    if args.calendar_csv and not args.confirm_reviewed:ap.error("Reviewed calendar requires --confirm-reviewed")
+    calendar,meta=reviewed_calendar(args.calendar_csv,start,stop,args.calendar_source)
+    path=root/"results"/("banknifty_underlying_audit_"+uuid.uuid4().hex+".json")
+    progress=lambda s:print(s,flush=True);started=time.monotonic()
+    report={"version":VERSION,"state":"running","from_inclusive":str(start),"to_exclusive":str(stop)}
+    try:
+        report,rows=run_audit(start,stop,calendar,meta,progress,include_global=not args.skip_global)
+        report["state"]="audit_complete_review_gaps"
+        report["peak_process_rss_kib_linux"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        report["elapsed_seconds"]=time.monotonic()-started
+        csv_path=path.with_name(path.stem+"_sessions.csv");write_rows(csv_path,rows)
+        report["session_csv"]=csv_path.name;save(path,report);print_summary(report,path)
+        if args.repair:
+            attempts=repair(report,args.max_repair_sessions,root,lambda:save(path,report))
+            # Re-read original receipts, never count a provider job as proof
+            # of complete data. Preserve pre-repair JSON separately.
+            report["repair_attempts"]=attempts;report["state"]="repair_attempted_reaudit_required";save(path,report)
+            post,postrows=run_audit(start,stop,calendar,meta,progress,include_global=not args.skip_global)
+            after=path.with_name(path.stem+"_after_repair.json")
+            aftercsv=after.with_name(after.stem+"_sessions.csv");write_rows(aftercsv,postrows)
+            post.update(state="post_repair_audit_complete_review_gaps",before_report=path.name,
+                        repair_attempts=attempts,session_csv=aftercsv.name,
+                        peak_process_rss_kib_linux=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                        elapsed_seconds=time.monotonic()-started)
+            save(after,post);print_summary(post,after)
+        return 0
+    except (ValueError,OSError,RuntimeError,KeyError,TypeError) as exc:
+        report.update(state="paused_or_unverified",blocker=str(exc)[:200]);save(path,report)
+        print("AUDIT BLOCKED "+str(exc)[:200],flush=True);print("REPORT "+str(path),flush=True);return 2
+
+
+if __name__=="__main__":raise SystemExit(main())
