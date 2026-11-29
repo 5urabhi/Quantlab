@@ -18,6 +18,8 @@ from . import (service, market_patterns as mp, cockpit_sources, dhan_workspace a
                pit_index, dhan_auth, historical_alpha as ha, intraday_parquet as pq,
                options_history_sync as options, recorder_storage, job_safety, nse_session_policy as sessions)
 
+from . import historical_gap_registry as gap_registry
+
 IST=ZoneInfo("Asia/Kolkata")
 DEFAULT={"enabled":False,"index":True,"constituents":True,"options":True,"bank_panel":False,
          "index_days":365,"constituent_days":240,"option_days":365,"wings":3}
@@ -408,6 +410,8 @@ def _index_plan(source,other,start,stop,identity,state,now,*,limit=MAX_INDEX_WIN
         if any(a<=d<b for a,b in gaps):
             continue
         key=identity+"|"+day
+        if gap_registry.suppress_slots(identity,day,set(range(mp.MINUTES))-set(source["days"].get(day,{}))):
+            continue
         if _attempt_allowed(state.get("repairs",{}),key,now):
             selected.append((d,d+timedelta(days=1),key))
     return [(a,b,None) for a,b in gaps[:limit]]+selected[:max(0,limit-len(gaps))],missing
@@ -489,6 +493,7 @@ def _bank_minute_evidence(days,candles,identity,state,now,*,symbol=""):
     gaps=[]
     eligible=[]
     due=[]
+    reviewed=[]
     attempts=state.get("repairs",{})
     for day in days:
         minutes=_bank_expected_minutes(day,identity,symbol)
@@ -513,7 +518,9 @@ def _bank_minute_evidence(days,candles,identity,state,now,*,symbol=""):
         for left,right in ranges:
             patterns[(left,right)]+=1
         key=identity+"|"+day
-        if _attempt_allowed(attempts,key,now):
+        if gap_registry.suppress_slots(identity,day,missing):
+            reviewed.append(day)
+        elif _attempt_allowed(attempts,key,now):
             eligible.append(day)
         else:
             due.append(datetime.fromisoformat(attempts[key])+REPAIR_COOLDOWN)
@@ -526,6 +533,7 @@ def _bank_minute_evidence(days,candles,identity,state,now,*,symbol=""):
             "observed_minute_slots":observed,"expected_minute_slots":expected,
             "complete_sessions":len(days)-len(gaps),"missing_or_partial_sessions":len(gaps),
             "retryable_sessions":len(eligible),"cooldown_sessions":len(due),
+            "reviewed_persistent_provider_gap_sessions":len(reviewed),
             "next_repair_utc":min(due).isoformat() if due else None,
             "incomplete_session_minute_counts":dict(histogram),"example_dates":gaps[:8],
             "example_gap_minutes":{d:gap_counts[d] for d in gaps[:8]},

@@ -17,6 +17,8 @@ from . import (service, data_maintenance as dm, historical_alpha as h,
     dhan_workspace as dw, dhan_checkpoint, intraday_parquet as pq,
     nse_session_policy as policy)
 
+from . import historical_gap_registry as gap_registry
+
 TARGET="INDEX:BANKNIFTY"
 INDICES=(TARGET,*f.PEERS)
 EQUITY=re.compile(r"(?:NSE_EQ|BSE_EQ):[0-9]{1,12}")
@@ -37,12 +39,12 @@ def validate(identity,session,evidence,confirm,*,now=None):
     return day,day+timedelta(days=1)
 
 
-def index_count(identity,start,stop):
+def index_minutes(identity,start,stop):
     """Distinguish no observed bars from invalid original receipt evidence."""
     try:
         values,_,failures=h.shared_index_sources(start,stop,[h.MAX_TOTAL],identity=identity)
         if failures:raise ValueError("Rejected overlapping index receipts require review")
-        return len(values.get(start.isoformat(),{}))
+        return set(values.get(start.isoformat(),{}))
     except ValueError as exc:
         # shared_index_sources raises if all verified candidates have no
         # bars. Verify original overlapping bytes independently before
@@ -55,16 +57,24 @@ def index_count(identity,start,stop):
             overlaps+=1
             if overlaps>512:raise ValueError("Index receipt bound exceeded")
             h._read_file(path,meta["sha256"],start,stop,budget,meta["row_count"])
-        return 0
+        return set()
 
 
-def equity_count(identity,start,stop):
+def index_count(identity,start,stop):
+    return len(index_minutes(identity,start,stop))
+
+
+def equity_minutes(identity,start,stop):
     path,sidecar=pq._raw(identity)
-    if not path.exists() and not sidecar.exists():return 0
+    if not path.exists() and not sidecar.exists():return set()
     receipt=dhan_checkpoint._read_receipt(sidecar,identity=identity,interval=1)
     bars=h._read_file(path,receipt["sha256"],start,stop,[h.MAX_TOTAL],receipt["rows"])
     n=policy.cash_bank_minutes(start,identity)
-    return sum(0<=m<n for m in bars.get(start.isoformat(),{}))
+    return {m for m in bars.get(start.isoformat(),{}) if 0<=m<n}
+
+
+def equity_count(identity,start,stop):
+    return len(equity_minutes(identity,start,stop))
 
 
 def catalog_identity(identity):
@@ -109,6 +119,13 @@ def run(identity,session,evidence,confirm,*,progress=None):
     before=count(identity,start,stop)
     if before==expected:
         return {"status":"skipped_already_complete","identity":identity,"session":session,"observed_slots":before}
+    if gap_registry.known_session(identity,session):
+        present=(equity_minutes if is_equity else index_minutes)(identity,start,stop)
+        if gap_registry.suppress_slots(identity,session,set(range(expected))-present):
+            return {"status":"skipped_reviewed_persistent_provider_gap","identity":identity,
+                    "session":session,"observed_slots":len(present),
+                    "missing_slots_after":expected-len(present),"expected_slots":expected,
+                    "provider_attempt_is_not_completeness":True}
     batch=None
     if is_equity:
         catalog_identity(identity)

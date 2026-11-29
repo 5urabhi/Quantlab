@@ -25,6 +25,8 @@ from workstation_api import (service, historical_alpha as h,
     banknifty_forecast_features as f, nse_session_policy as policy,
     dhan_checkpoint, intraday_parquet as pq, cockpit_sources, index_spot)
 
+from workstation_api import historical_gap_registry as gap_registry
+
 VERSION="banknifty_underlying_audit_v1"
 TARGET="INDEX:BANKNIFTY"
 INDICES=(TARGET,*f.PEERS)
@@ -357,8 +359,8 @@ def repair_plan(rows,regular,target,indices,*,source_meta=None):
                        "evidence_identity":evidence,
                        "repair_eligibility":"observed_regular_evidence" if evidence else "calendar_only_review",
                        "missing_ranges_ist_end_exclusive":row["missing_ranges_ist_end_exclusive"]})
-    return sorted(result,key=lambda r:(0 if r["identity"]==TARGET else 1 if IDENTITY.fullmatch(r["identity"]) else 2,
-                                     -date.fromisoformat(r["session"]).toordinal(),r["identity"]))
+    return gap_registry.classify_worklist(sorted(result,key=lambda r:(0 if r["identity"]==TARGET else 1 if IDENTITY.fullmatch(r["identity"]) else 2,
+                                     -date.fromisoformat(r["session"]).toordinal(),r["identity"])))
 
 
 def run_audit(start,stop,calendar,calendar_meta,progress=print,*,include_global=True):
@@ -449,6 +451,8 @@ def print_summary(report,path):
              "missing_weights_dates":len(report["missing_weights_member_dates"]),
              "member_alignment":report["member_alignment"]["partitions"],
              "feature_sample_failures":report["feature_sample_failures"],"repair_candidates":len(report["repair_plan"]),
+             "gap_classifications":dict(Counter(r.get("gap_review",{}).get("classification","not_classified") for r in report["repair_plan"])),
+             "reviewed_persistent_gap_sessions":sum(r.get("gap_review",{}).get("automatic_dhan_retry_suppressed",False) for r in report["repair_plan"]),
              "global":report["global"]["state"],"saved_v4":report.get("saved_v4"),"training_ready":False}
     print("UNDERLYING AUDIT "+json.dumps(summary,sort_keys=True),flush=True)
     print("REPORT "+str(path),flush=True)
@@ -472,6 +476,8 @@ def repair_eligibility(report,attempts,now):
         elif day>=today or day.weekday()>=5:reason="not_completed_regular_weekday"
         elif not item.get("evidence_identity"):
             reason="rejected_source_receipts_review" if rejected else "missing_regular_session_evidence"
+        elif gap_registry.suppress_ranges(identity,item["session"],item.get("missing_ranges_ist_end_exclusive",[])):
+            reason="reviewed_persistent_provider_gap"
         elif not dm._attempt_allowed(attempts,key,now):reason="shared_repair_cooldown"
         else:
             reason="eligible";eligible.append(item)
