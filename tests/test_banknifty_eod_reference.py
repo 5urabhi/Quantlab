@@ -47,6 +47,15 @@ class EODReferenceTests(TestCase):
         with self.assertRaises(ValueError):e.import_file(self.file,DAY,URL,confirmed=True,now=NOW)
         self.assertFalse(e._folder().exists())
 
+    def test_same_day_only_after_operational_cutoff(self):
+        self.file.write_bytes(body())
+        before=datetime(2026,11,27,10,59,tzinfo=timezone.utc)
+        after=datetime(2026,11,27,11,0,tzinfo=timezone.utc)
+        with self.assertRaises(ValueError):e.import_file(self.file,DAY,URL,confirmed=True,now=before)
+        r=e.import_file(self.file,DAY,URL,confirmed=True,now=after)
+        self.assertEqual(r["first_observed_utc"],after.isoformat())
+        self.assertFalse(r["historical_publication_time_verified"])
+
     def test_zip_and_tamper(self):
         name=self.file.name
         data=io.BytesIO()

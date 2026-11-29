@@ -8,7 +8,7 @@ import base64
 import csv
 from collections import Counter,defaultdict
 from contextlib import closing
-from datetime import date,datetime,timedelta,timezone
+from datetime import date,datetime,time,timedelta,timezone
 from decimal import Decimal,InvalidOperation
 from hashlib import sha256
 import io
@@ -58,6 +58,13 @@ def _folder():
     if any(x.is_symlink() for x in (service.DATA,p.parent,p)):
         raise ValueError("Unsafe NSE end-of-day archive path")
     return p
+
+
+# Operational local intake threshold; not an exchange publication guarantee.
+def completed_stop(now):
+    if now.tzinfo is None:raise ValueError("Need timezone-aware observation time")
+    local=now.astimezone(IST)
+    return local.date()+timedelta(days=1) if local.time()>=time(16,30) else local.date()
 
 
 def _filename(day):
@@ -139,7 +146,7 @@ def _read_receipt(path,*,now=None):
             or record["original_sha256"]!=_digest(raw) or session!=match[1]
             or _identity(session,record["original_sha256"])!=match[2]
             or observed.tzinfo is None or observed>now
-            or observed.astimezone(IST).date()<=_day(session)):
+            or _day(session)>=completed_stop(observed)):
         raise ValueError("NSE reference identity or availability mismatch")
     weights.official_url(record["source_url"])
     if parse_report(raw,record["original_filename"],session)!=record["rows"]:
@@ -153,10 +160,10 @@ def import_file(path,session,source_url,*,confirmed=False,now=None):
         raise ValueError("Review original exchange source and confirm authorized local research use")
     now=now or datetime.now(timezone.utc)
     day=_day(session)
-    # Conservative: accept completed sessions only. No invented intraday
-    # publication time, including for a subsequently downloaded old report.
-    if now.tzinfo is None or day>=now.astimezone(IST).date():
-        raise ValueError("Import completed sessions from before the current IST date")
+    # Accept same-day final reports only after the conservative operational
+    # cutoff. No invented first-publication or finality timestamp.
+    if day>=completed_stop(now):
+        raise ValueError("Import completed sessions only; same-day final report intake opens at 16:30 IST")
     weights.official_url(source_url)
     path=Path(path).expanduser().absolute()
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or not 0<path.stat().st_size<=MAX_RAW:
@@ -329,6 +336,7 @@ def maintenance_summary(stop):
     # Local-only and bounded. No automatic exchange fetch, no changes to
     # Dhan histories or model input selection. A missing reference is visible
     # but does not impede independent provider acquisition.
+    stop=min(stop,completed_stop(datetime.now(timezone.utc)))
     report=reconcile(stop-timedelta(days=45),stop)
     if not report["valid_reference_versions"] and not report["rejected"]:
         return {"state":"not_available","valid_reference_versions":0,"provider_requests":0,"price_mutations":0}

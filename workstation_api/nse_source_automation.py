@@ -185,6 +185,15 @@ def intake_local_exports(files: list[Path], *, root: Path | None = None) -> dict
                     stream, ["file", "snapshot_date", "published_at", "source_url"])
                 writer.writeheader()
                 writer.writerows(weights)
+            # Separate historical BankNIFTY schema: never guess dates or
+            # label a top-ten subset as a complete weight snapshot.
+            from . import banknifty_research_weights as research
+            with (pending / "BANKNIFTY_RESEARCH_WEIGHT_MANIFEST_TEMPLATE.csv").open(
+                    "x",encoding="utf-8",newline="") as stream:
+                writer=csv.DictWriter(stream,research.FIELDS)
+                writer.writeheader()
+                for row in weights:
+                    writer.writerow({"file":row["file"],"source_url":row["source_url"]})
         receipt = {
             "source": "user_provided_local_export", "id": ident,
             "ingested_utc": datetime.now(timezone.utc).isoformat(),

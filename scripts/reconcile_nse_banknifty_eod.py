@@ -23,7 +23,7 @@ def main():
         r=eod.import_file(a.file,a.session,a.source_url,confirmed=a.confirm_reviewed)
         print(json.dumps({k:v for k,v in r.items() if k!="rows"}|{"bank_rows":len(r["rows"])},indent=2))
         return
-    today=datetime.now(timezone.utc).astimezone(eod.IST).date()
+    today=eod.completed_stop(datetime.now(timezone.utc))
     if a.command=="status":
         r,rejected=eod.load(today-timedelta(days=45),today)
         print(json.dumps({"valid_reference_versions":len(r),"rejected":rejected,"sessions":sorted({v["session"] for v in r}),
