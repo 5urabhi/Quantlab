@@ -339,7 +339,7 @@ def global_support(start,stop,target,parts,progress):
         return {"state":"unverified","reason":type(exc).__name__}
 
 
-def repair_plan(rows,regular,target,indices):
+def repair_plan(rows,regular,target,indices,*,source_meta=None):
     # Only target/peers and dated BANKNIFTY members. No nonmember, unknown
     # session, corrupt source or option repairs. One exact session per job.
     result=[]
@@ -349,6 +349,10 @@ def repair_plan(rows,regular,target,indices):
         if IDENTITY.fullmatch(identity) and not valid(target.get(day)).all():continue
         evidence=next((key for key in INDICES if valid(indices.get(key,{}).get(day)).all()),None)
         if IDENTITY.fullmatch(identity):evidence=TARGET
+        if date.fromisoformat(day).weekday()>=5:evidence=None
+        # A valid subset of a source with rejected original receipts is
+        # useful for coverage, but do not repair until the rejection is reviewed.
+        if (source_meta or {}).get(identity,{}).get("rejected_receipts"):evidence=None
         result.append({"identity":identity,"session":day,"missing_slots":row["scheduled_slots"]-row["observed_slots"],
                        "evidence_identity":evidence,
                        "repair_eligibility":"observed_regular_evidence" if evidence else "calendar_only_review",
@@ -392,7 +396,7 @@ def run_audit(start,stop,calendar,calendar_meta,progress=print,*,include_global=
             "missing_membership_regular_dates":sorted(set(regular)-set(membership)),
             "missing_weights_member_dates":[day for day in member_days if not alignment["by_session"][day]["weights_supported"]],
             "member_alignment":alignment,"global":global_support(start,stop,target,parts,progress) if include_global else {"state":"not_requested"},
-            "repair_plan":repair_plan(all_rows,set(regular),target,indices),
+            "repair_plan":repair_plan(all_rows,set(regular),target,indices,source_meta=sources),
             "feature_sample_failures":sum(len(x["failures"]) for s in sources.values() for x in s["feature_sample"].values()),
             "training_ready":False,"options":"excluded_no_option_read_or_download","trade_qualified":False,
             "limitations":["No certified exchange calendar unless supplied and independently reviewed.",
@@ -412,6 +416,31 @@ def write_rows(path,rows):
     if rows:write_atomic(path,write)
 
 
+def saved_v4_evidence(root):
+    """Verify already saved research artifacts, without loading torch weights."""
+    from scripts import benchmark_market_direction_v4 as v4
+    folder=root/"results"/"market_direction_v4_20261127"
+    if not folder.is_dir():return {"state":"not_found"}
+    try:
+        manifest=v4.load_json(folder/"manifest.json")
+        report=v4.verified_frozen(folder,v4.digest(manifest))
+        if report is None:return {"state":"freeze_manifest_missing"}
+        seeds=[]
+        for seed in report["seeds"]:
+            name=seed["predictions"]
+            if Path(name).name!=name or v4.file_digest(folder/name)!=seed["predictions_sha256"]:
+                raise ValueError("Changed V4 seed probability artifact")
+            train=seed["training"]
+            seeds.append({k:train[k] for k in ("seed","parameters","selected_epoch","peak_cuda_allocated_bytes")})
+        return {"state":"verified_frozen_artifacts","manifest_sha256":v4.digest(manifest),
+                "seeds":seeds,"selected":report["selected"],
+                "calibrated_sign_brier":report["evaluation"]["macro_sign_brier"],
+                "raw_sign_brier":report["evaluation_raw"]["macro_sign_brier"],
+                "trade_qualified":False}
+    except (ValueError,OSError,TypeError,KeyError) as exc:
+        return {"state":"unverified","reason":str(exc)[:200]}
+
+
 def print_summary(report,path):
     summary={"state":report.get("state"),"regular_expected_sessions":len(report["calendar"]["regular_expected_dates"]),
              "unclassified_weekdays":len(report["calendar"]["unclassified_weekdays"]),
@@ -420,7 +449,7 @@ def print_summary(report,path):
              "missing_weights_dates":len(report["missing_weights_member_dates"]),
              "member_alignment":report["member_alignment"]["partitions"],
              "feature_sample_failures":report["feature_sample_failures"],"repair_candidates":len(report["repair_plan"]),
-             "global":report["global"]["state"],"training_ready":False}
+             "global":report["global"]["state"],"saved_v4":report.get("saved_v4"),"training_ready":False}
     print("UNDERLYING AUDIT "+json.dumps(summary,sort_keys=True),flush=True)
     print("REPORT "+str(path),flush=True)
 
@@ -486,11 +515,13 @@ def main():
     try:
         report,rows=run_audit(start,stop,calendar,meta,progress,include_global=not args.skip_global)
         report["state"]="audit_complete_review_gaps"
+        report["saved_v4"]=saved_v4_evidence(root)
         report["peak_process_rss_kib_linux"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         report["elapsed_seconds"]=time.monotonic()-started
         csv_path=path.with_name(path.stem+"_sessions.csv");write_rows(csv_path,rows)
         report["session_csv"]=csv_path.name;save(path,report);print_summary(report,path)
         if args.repair:
+            if report["feature_sample_failures"]:raise ValueError("Fix causal feature QA failures before automated repairs")
             attempts=repair(report,args.max_repair_sessions,root,lambda:save(path,report))
             # Re-read original receipts, never count a provider job as proof
             # of complete data. Preserve pre-repair JSON separately.
@@ -498,7 +529,7 @@ def main():
             post,postrows=run_audit(start,stop,calendar,meta,progress,include_global=not args.skip_global)
             after=path.with_name(path.stem+"_after_repair.json")
             aftercsv=after.with_name(after.stem+"_sessions.csv");write_rows(aftercsv,postrows)
-            post.update(state="post_repair_audit_complete_review_gaps",before_report=path.name,
+            post.update(state="post_repair_audit_complete_review_gaps",before_report=path.name,saved_v4=report["saved_v4"],
                         repair_attempts=attempts,session_csv=aftercsv.name,
                         peak_process_rss_kib_linux=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                         elapsed_seconds=time.monotonic()-started)
