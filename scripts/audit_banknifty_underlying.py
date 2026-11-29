@@ -289,6 +289,56 @@ def feature_sample(identity,source,parts):
     return out
 
 
+def verify_gap_masks(identity,source,rows):
+    """Test every observed partial regular session, not only sampled dates.
+
+    Verify raw feature masks, contiguous lag returns, cumulative features,
+    and delayed target support against an independent missing-minute oracle.
+    This is not a certification of every economic feature or global input.
+    """
+    failures=[];checked=0;label_checks=0
+    columns={key:i for i,key in enumerate(d.ASSET_FIELDS)}
+    horizons=(1,5,10,15,30,60,"EOD")
+    for row in rows:
+        if row["state"]!="partial":continue
+        day=row["session"];n=minutes_for(identity,day);raw=source.get(day)
+        if raw is None:continue
+        checked+=1
+        try:
+            a=raw.copy();present=np.zeros(MINUTES,bool);present[:n]=valid(a,n)
+            a[~present]=np.nan
+            prev=d.direction.prior_weekday(day);q=minutes_for(identity,prev);prior=source.get(prev)
+            values=d.full_asset_features(a,prior,[],n=n,q=q)
+            d.add_clock_context(values,a,day,None,n)
+            vw=d.session_volume_features(a,n)
+            np.testing.assert_array_equal(values[:,0]>0,present)
+            if np.isfinite(values[~present]).any() or np.isfinite(vw[~present]).any():
+                raise AssertionError("Finite features on absent or scheduled-closed minutes")
+            first=int(np.flatnonzero(~present)[0])
+            if np.isfinite(vw[first:]).any():
+                raise AssertionError("Session volume proxy crosses missing minute")
+            for lag in d.LAGS:
+                eligible=np.zeros(MINUTES,bool)
+                for m in range(lag,n):eligible[m]=present[m-lag:m+1].all()
+                col=columns[f"return_{lag}m_pct"]
+                np.testing.assert_array_equal(np.isfinite(values[:,col]),eligible)
+            for name in ("today_running_high","today_running_low","today_developing_pivot"):
+                if np.isfinite(values[first:,columns[name+"_distance_pct"]]).any():
+                    raise AssertionError("Current-session extreme/pivot hides missing prefix")
+            mins,_,_,mask,scheduled=d.labels_for_session(a,all_minutes=True,horizons=horizons)
+            expected=np.zeros_like(mask)
+            for k,horizon in enumerate(horizons):
+                for i,m in enumerate(mins):
+                    end=MINUTES-1 if horizon=="EOD" else m+1+d.DELAY+horizon
+                    expected[i,k]=bool(scheduled[i,k] and end<MINUTES and present[m:end+1].all())
+            np.testing.assert_array_equal(mask,expected)
+            label_checks+=int(mask.size)
+        except (AssertionError,ValueError,KeyError,TypeError) as exc:
+            failures.append({"identity":identity,"session":day,"error":str(exc)[:240]})
+    return {"checked_partial_sessions":checked,"label_mask_checks":label_checks,"failures":failures,
+            "state":"failed" if failures else "pass" if checked else "no_observed_partial_sessions"}
+
+
 def member_alignment(membership,weights,regular,target,stocks,parts):
     out={};daily={}
     for day in regular:
@@ -376,7 +426,8 @@ def run_audit(start,stop,calendar,calendar_meta,progress=print,*,include_global=
     for identity in INDICES:
         stats,rows=summarize_rows(identity,indices[identity],regular,parts,meta[identity])
         sources[identity]={**meta[identity],**stats,"feature_sample":feature_sample(identity,indices[identity],parts),
-                           "discontinuities":anomaly_flags(identity,indices[identity])}
+                           "discontinuities":anomaly_flags(identity,indices[identity]),
+                           "gap_mask_qa":verify_gap_masks(identity,indices[identity],rows)}
         all_rows.extend(rows)
     for identity in equity_ids(membership):
         progress("AUDIT "+identity)
@@ -387,7 +438,8 @@ def run_audit(start,stop,calendar,calendar_meta,progress=print,*,include_global=
         stats,rows=summarize_rows(identity,data,expected,parts,evidence)
         sources[identity]={**evidence,**stats,"documented_member_sessions":len(expected),
                            "feature_sample":feature_sample(identity,data,parts),
-                           "discontinuities":anomaly_flags(identity,data)}
+                           "discontinuities":anomaly_flags(identity,data),
+                           "gap_mask_qa":verify_gap_masks(identity,data,rows)}
         all_rows.extend(rows)
         if expected:stocks[identity]=data
     alignment=member_alignment(membership,weights,regular,target,stocks,parts)
@@ -400,6 +452,9 @@ def run_audit(start,stop,calendar,calendar_meta,progress=print,*,include_global=
             "member_alignment":alignment,"global":global_support(start,stop,target,parts,progress) if include_global else {"state":"not_requested"},
             "repair_plan":repair_plan(all_rows,set(regular),target,indices,source_meta=sources),
             "feature_sample_failures":sum(len(x["failures"]) for s in sources.values() for x in s["feature_sample"].values()),
+            "feature_gap_failures":sum(len(s["gap_mask_qa"]["failures"]) for s in sources.values()),
+            "feature_gap_sessions_checked":sum(s["gap_mask_qa"]["checked_partial_sessions"] for s in sources.values()),
+            "feature_label_mask_checks":sum(s["gap_mask_qa"]["label_mask_checks"] for s in sources.values()),
             "training_ready":False,"options":"excluded_no_option_read_or_download","trade_qualified":False,
             "limitations":["No certified exchange calendar unless supplied and independently reviewed.",
                 "No verified point-in-time corporate-action adjustment convention; flagged changes need review.",
@@ -451,6 +506,10 @@ def print_summary(report,path):
              "missing_weights_dates":len(report["missing_weights_member_dates"]),
              "member_alignment":report["member_alignment"]["partitions"],
              "feature_sample_failures":report["feature_sample_failures"],"repair_candidates":len(report["repair_plan"]),
+             "feature_gap_failures":report.get("feature_gap_failures"),"feature_gap_sessions_checked":report.get("feature_gap_sessions_checked"),
+             "feature_label_mask_checks":report.get("feature_label_mask_checks"),
+             "membership_bridge":report["membership"].get("membership_fallback",{}).get("reviewed_bridge",{}).get("state"),
+             "research_weight_archive":report["membership"].get("research_weight_archive",{}).get("state"),
              "gap_classifications":dict(Counter(r.get("gap_review",{}).get("classification","not_classified") for r in report["repair_plan"])),
              "reviewed_persistent_gap_sessions":sum(r.get("gap_review",{}).get("automatic_dhan_retry_suppressed",False) for r in report["repair_plan"]),
              "global":report["global"]["state"],"saved_v4":report.get("saved_v4"),"training_ready":False}
@@ -526,6 +585,10 @@ def inspect_report(report,attempts,now):
                                         for x in (repair_attempts or [])[:30]],
             "repair_eligibility_now":eligibility,"missing_membership_dates":missing,
             "membership_archive":fallback.get("local_archive",{}),
+            "reviewed_membership_bridge":fallback.get("reviewed_bridge",{}),
+            "research_weight_archive":banks.get("research_weight_archive",{}),
+            "weight_source_counts":dict(Counter(banks.get("weight_sources",{}).values())),
+            "feature_gap_failures":report.get("feature_gap_failures"),
             "membership_source_counts":dict(Counter(fallback.get("source_by_date",{}).values())),
             "membership_conflicts":banks.get("conflicting_membership_dates",[]),
             "membership_source_failures":fallback.get("official_receipt_failures",{}),
@@ -601,7 +664,7 @@ def repair_saved_report(source,root,limit,scope):
     Other data and model acceptance are not refreshed.
     """
     original=read_saved_report(source)
-    if original.get("feature_sample_failures")!=0:
+    if original.get("feature_sample_failures")!=0 or original.get("feature_gap_failures",0)!=0:
         raise ValueError("Source report must have zero sampled feature failures")
     pending=[x for x in original.get("repair_attempts",[]) if x.get("job_id") and
              x.get("state") not in ("job_complete","failed_review_required")]
@@ -684,7 +747,7 @@ def main():
         csv_path=path.with_name(path.stem+"_sessions.csv");write_rows(csv_path,rows)
         report["session_csv"]=csv_path.name;save(path,report);print_summary(report,path)
         if args.repair:
-            if report["feature_sample_failures"]:raise ValueError("Fix causal feature QA failures before automated repairs")
+            if report["feature_sample_failures"] or report["feature_gap_failures"]:raise ValueError("Fix causal feature QA failures before automated repairs")
             attempts=repair(report,args.max_repair_sessions,root,lambda:save(path,report),scope=args.repair_scope)
             if not any(row.get("job_id") for row in attempts):
                 report["state"]="repair_not_submitted_review_eligibility"
