@@ -127,6 +127,49 @@ class RepairDiagnosisTests(TestCase):
             "rejected_source_receipts_review":1,"shared_repair_cooldown":1,"eligible":1})
         self.assertEqual(diag["examples"]["shared_repair_cooldown"][0]["next_eligible_utc"],(now+timedelta(days=7)).isoformat())
 
+    def test_saved_plan_scope_and_old_backend_block_before_credentials(self):
+        from scripts import prepare_banknifty_data as prep
+        from workstation_api import data_maintenance as dm
+        report={"sources":{},"repair_plan":[
+            {"identity":a.TARGET,"session":"2026-11-26","missing_slots":1,"evidence_identity":"INDEX:NIFTY50"},
+            {"identity":"INDEX:NIFTY50","session":"2026-11-26","missing_slots":1,"evidence_identity":a.TARGET}]}
+        health={"ok":True,"mode":"local","read_only_market_data":True,"broker_orders_enabled":False}
+        now=datetime(2026,11,29,6,tzinfo=timezone.utc)
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls,tz=None):return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+        with patch.object(a,"datetime",FixedDateTime),patch.object(dm,"_state",return_value={}), \
+             patch.object(prep,"require_offhours"),patch.object(prep,"api",side_effect=[health,{"paths":{}}]) as api, \
+             patch.object(prep,"job") as job:
+            with self.assertRaisesRegex(prep.Pause,"Restart the updated workstation"):
+                a.repair(report,27,Path("."),lambda:None,scope="banks")
+        self.assertEqual(report["repair_plan_eligible_now"],2)
+        self.assertEqual(report["repair_scope_eligible_now"],1)
+        self.assertEqual([x.args[0] for x in api.call_args_list],["/api/health","/api/openapi.json"])
+        job.assert_not_called()
+
+    def test_saved_plan_only_calls_bank_jobs_and_displays_failure(self):
+        from scripts import prepare_banknifty_data as prep
+        from workstation_api import data_maintenance as dm
+        report={"sources":{},"repair_plan":[
+            {"identity":a.TARGET,"session":"2026-11-26","missing_slots":1,"evidence_identity":"INDEX:NIFTY50"},
+            {"identity":"NSE_EQ:1333","session":"2026-11-26","missing_slots":1,"evidence_identity":a.TARGET},
+            {"identity":"INDEX:NIFTY50","session":"2026-11-26","missing_slots":1,"evidence_identity":a.TARGET}]}
+        now=datetime(2026,11,29,6,tzinfo=timezone.utc)
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls,tz=None):return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+        health={"ok":True,"mode":"local","read_only_market_data":True,"broker_orders_enabled":False}
+        routes={"paths":{"/api/dhan/underlying-session-repair":{"post":{}}}}
+        with patch.object(a,"datetime",FixedDateTime),patch.object(dm,"_state",return_value={}), \
+             patch.object(prep,"require_offhours"),patch.object(prep,"api",side_effect=[health,routes,{"ok":True}]), \
+             patch.object(prep,"job",side_effect=prep.Failed("Local workstation HTTP 404 at /api/dhan/underlying-session-repair")) as job:
+            attempts=a.repair(report,27,Path("."),lambda:None,scope="banks")
+        self.assertEqual(report["repair_scope_eligible_now"],2)
+        self.assertEqual(len(attempts),1)
+        self.assertIn("HTTP 404",attempts[0]["reason"])
+        self.assertEqual(job.call_args.args[1]["identity"],a.TARGET)
+
     def test_no_eligible_repairs_never_calls_local_api(self):
         from scripts import prepare_banknifty_data as prep
         from workstation_api import data_maintenance as dm

@@ -516,6 +516,8 @@ def inspect_report(report,attempts,now):
             "recorded_repair_attempts":len(repair_attempts) if repair_attempts is not None else None,
             "recorded_submitted_jobs":sum(bool(x.get("job_id")) for x in repair_attempts) if repair_attempts is not None else None,
             "recorded_attempt_states":dict(Counter(x.get("state","unknown") for x in repair_attempts or [])),
+            "recorded_attempt_details":[{k:x[k] for k in ("identity","session","state","job_id","reason","result") if k in x}
+                                        for x in (repair_attempts or [])[:30]],
             "repair_eligibility_now":eligibility,"missing_membership_dates":missing,
             "membership_archive":fallback.get("local_archive",{}),
             "membership_source_counts":dict(Counter(fallback.get("source_by_date",{}).values())),
@@ -530,7 +532,7 @@ def inspect_report(report,attempts,now):
             "training_ready":False,"options":"excluded"}
 
 
-def repair(report,limit,root,flush):
+def repair(report,limit,root,flush,*,scope="all"):
     from scripts import prepare_banknifty_data as prep
     # Classify first. Do not even contact the workstation or credentials
     # endpoint when there are zero eligible candidates.
@@ -539,6 +541,10 @@ def repair(report,limit,root,flush):
     report["repair_attempts"]=attempts
     eligible,diagnosis=repair_eligibility(report,dm._state().get("repairs",{}),datetime.now(timezone.utc))
     report["repair_plan_eligible_now"]=len(eligible)
+    if scope=="banks":eligible=[r for r in eligible if r["identity"]==TARGET or IDENTITY.fullmatch(r["identity"])]
+    elif scope!="all":raise ValueError("Invalid repair scope")
+    report["repair_scope"]=scope
+    report["repair_scope_eligible_now"]=len(eligible)
     report["repair_eligibility"]=diagnosis
     flush()
     print("REPAIR ELIGIBILITY "+json.dumps(diagnosis,sort_keys=True),flush=True)
@@ -547,11 +553,16 @@ def repair(report,limit,root,flush):
     health=prep.api("/api/health")
     if not health.get("ok") or health.get("mode")!="local" or health.get("read_only_market_data") is not True or health.get("broker_orders_enabled") is not False:
         raise prep.Pause("Expected local read-only workstation")
+    # Pulling code does not reload a running backend.
+    routes=prep.api("/api/openapi.json").get("paths",{})
+    if "post" not in routes.get("/api/dhan/underlying-session-repair",{}):
+        raise prep.Pause("Running backend lacks the underlying repair endpoint. Restart the updated workstation with bash run.sh, then retry the saved plan.")
     status=prep.api("/api/dhan/credentials/check")
     if not status.get("ok"):raise prep.Pause("Renew Dhan credentials locally first")
-    for item in eligible[:limit]:
+    for number,item in enumerate(eligible[:limit],1):
         prep.require_offhours()
         record={**item};attempts.append(record);flush()
+        print(f"UNDERLYING REPAIR {number}/{min(len(eligible),limit)} {item['identity']} {item['session']}",flush=True)
         try:
             outcome=prep.job("/api/dhan/underlying-session-repair",
                      {"identity":item["identity"],"session":item["session"],"evidence_identity":item["evidence_identity"],"confirm_readonly":True},
@@ -560,14 +571,68 @@ def repair(report,limit,root,flush):
                 raise prep.Pause("Underlying repair stopped; inspect the saved job before retrying")
         except prep.Failed as exc:
             record.update(state="failed_review_required",reason=str(exc));flush()
+            print("REPAIR FAILED "+str(exc),flush=True)
             break
+        except prep.Pause as exc:
+            record.update(state="paused_review_required",reason=str(exc));flush()
+            raise
     return attempts
+
+
+def read_saved_report(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>64*1024*1024:
+        raise ValueError("Choose an existing bounded underlying audit JSON")
+    report=json.loads(path.read_text(encoding="utf-8"))
+    if report.get("version")!=VERSION or "repair_plan" not in report:
+        raise ValueError("Choose a completed underlying audit JSON")
+    return report
+
+
+def repair_saved_report(source,root,limit,scope):
+    """Replay a reviewed saved worklist, preserving the original audit.
+
+    Backend verifies each session against current original receipts.
+    Other data and model acceptance are not refreshed.
+    """
+    original=read_saved_report(source)
+    if original.get("feature_sample_failures")!=0:
+        raise ValueError("Source report must have zero sampled feature failures")
+    pending=[x for x in original.get("repair_attempts",[]) if x.get("job_id") and
+             x.get("state") not in ("job_complete","failed_review_required")]
+    if pending:raise ValueError("Previous submitted jobs require review in Jobs before retrying")
+    path=root/"results"/("banknifty_underlying_repair_"+uuid.uuid4().hex+".json")
+    record={**original,"source_report":source.name,
+            "source_report_sha256":sha256(source.read_bytes()).hexdigest(),
+            "previous_repair_attempts":original.get("repair_attempts",[]),
+            "state":"saved_plan_repair_running"}
+    flush=lambda:save(path,record)
+    flush()
+    try:
+        attempts=repair(record,limit,root,flush,scope=scope)
+        failed=any(x.get("state")=="failed_review_required" for x in attempts)
+        record["state"]="saved_plan_repair_failed_review_required" if failed else (
+            "saved_plan_repair_finished_reaudit_required" if any(x.get("job_id") for x in attempts)
+            else "saved_plan_no_jobs_submitted")
+        print("REPAIR SUMMARY "+json.dumps({
+            "state":record["state"],"scope":scope,
+            "eligible":record.get("repair_scope_eligible_now"),
+            "attempts":len(attempts),"submitted_jobs":sum(bool(x.get("job_id")) for x in attempts),
+            "results":[{k:x[k] for k in ("identity","session","state","reason","result") if k in x} for x in attempts],
+            "training_ready":False},sort_keys=True),flush=True)
+        return 2 if failed else 0
+    except (ValueError,OSError,RuntimeError,KeyError,TypeError) as exc:
+        record.update(state="saved_plan_repair_paused",blocker=str(exc)[:200])
+        print("REPAIR BLOCKED "+str(exc)[:200],flush=True);return 2
+    finally:
+        flush();print("REPORT "+str(path),flush=True)
 
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--shared-root",type=Path,default=service.ROOT)
     ap.add_argument("--inspect-report",type=Path,help="Diagnose an existing JSON; no candle scan or provider calls")
+    ap.add_argument("--repair-from-report",type=Path,help="Run a reviewed saved repair plan without rescanning all candles")
+    ap.add_argument("--repair-scope",choices=("banks","all"),default="banks",help="Prioritize spot and bank constituents; peers only with explicit all")
     ap.add_argument("--from-date");ap.add_argument("--to-date")
     ap.add_argument("--years",type=int,choices=(1,2,3,4,5),default=5)
     ap.add_argument("--calendar-csv",type=Path);ap.add_argument("--calendar-source")
@@ -575,19 +640,23 @@ def main():
     ap.add_argument("--repair",action="store_true");ap.add_argument("--confirm-reviewed",action="store_true")
     ap.add_argument("--max-repair-sessions",type=int,default=12)
     args=ap.parse_args()
-    if args.repair and not args.confirm_reviewed:ap.error("--repair requires --confirm-reviewed")
+    if (args.repair or args.repair_from_report) and not args.confirm_reviewed:ap.error("Repair requires --confirm-reviewed")
+    if args.repair_from_report and (args.repair or args.inspect_report or args.calendar_csv or args.from_date or args.to_date):
+        ap.error("--repair-from-report is a separate operation using the saved date scope")
     if not 1<=args.max_repair_sessions<=30:ap.error("Repair limit is 1–30 exact session jobs")
     root=args.shared_root.resolve();service.DATA=root/"data"
     if not service.DATA.is_dir():ap.error("Original shared data directory unavailable")
+    if args.repair_from_report is not None:
+        try:return repair_saved_report(args.repair_from_report,root,args.max_repair_sessions,args.repair_scope)
+        except (ValueError,OSError,TypeError,KeyError) as exc:
+            print("REPAIR BLOCKED "+str(exc)[:200],flush=True);return 2
     if args.inspect_report is not None:
         if args.repair or args.calendar_csv or args.from_date or args.to_date:
             ap.error("--inspect-report is a separate read-only operation")
         from workstation_api import data_maintenance as dm
         try:
             path=args.inspect_report
-            if path.is_symlink() or not path.is_file() or path.stat().st_size>64*1024*1024:
-                raise ValueError("Choose an existing bounded underlying audit JSON")
-            report=json.loads(path.read_text(encoding="utf-8"))
+            report=read_saved_report(path)
             result=inspect_report(report,dm._state().get("repairs",{}),datetime.now(timezone.utc))
             print(json.dumps(result,indent=2,sort_keys=True),flush=True);return 0
         except (ValueError,OSError,TypeError,KeyError) as exc:
@@ -610,12 +679,12 @@ def main():
         report["session_csv"]=csv_path.name;save(path,report);print_summary(report,path)
         if args.repair:
             if report["feature_sample_failures"]:raise ValueError("Fix causal feature QA failures before automated repairs")
-            attempts=repair(report,args.max_repair_sessions,root,lambda:save(path,report))
+            attempts=repair(report,args.max_repair_sessions,root,lambda:save(path,report),scope=args.repair_scope)
             if not any(row.get("job_id") for row in attempts):
                 report["state"]="repair_not_submitted_review_eligibility"
                 save(path,report)
                 print("No repair jobs submitted; original audit retained without repeating full scan.",flush=True)
-                print_summary(report,path);return 0
+                print_summary(report,path);return 2 if any(row.get("state")=="failed_review_required" for row in attempts) else 0
             # Re-read original receipts, never count a provider job as proof
             # of complete data. Preserve pre-repair JSON separately.
             report["repair_attempts"]=attempts;report["state"]="repair_attempted_reaudit_required";save(path,report)
