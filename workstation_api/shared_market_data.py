@@ -19,7 +19,7 @@ import uuid
 
 import pandas as pd
 
-from . import dhan_checkpoint, service
+from . import dhan_checkpoint, service, nse_session_policy as sessions
 
 SHARED_ID = "dhan_shared"
 SAFE_COLUMN = re.compile(r"^[A-Za-z0-9&_.-]{1,80}$")
@@ -71,6 +71,16 @@ def _connect():
             close REAL NOT NULL CHECK(close > 0),
             source_sha256 TEXT NOT NULL,
             PRIMARY KEY(identity, session_date)
+        );
+        -- A cash-auction day's final intraday observation is not an official
+        -- daily close. Never silently overwrite either price product.
+        CREATE TABLE IF NOT EXISTS intraday_derived_closes (
+            identity TEXT NOT NULL REFERENCES instruments(identity),
+            session_date TEXT NOT NULL,
+            interval_minutes INTEGER NOT NULL CHECK(interval_minutes > 0),
+            close REAL NOT NULL CHECK(close > 0),
+            source_sha256 TEXT NOT NULL,
+            PRIMARY KEY(identity, session_date, interval_minutes)
         );
         CREATE TABLE IF NOT EXISTS ingestions (
             origin TEXT NOT NULL,
@@ -135,8 +145,10 @@ def publish_views() -> dict:
                 "SELECT identity,exchange_segment,security_id,display_symbol FROM instruments ORDER BY identity"
             ).fetchall()
             origins = [r[0] for r in conn.execute("SELECT DISTINCT origin FROM ingestions ORDER BY origin")]
+            separate_rows = conn.execute("SELECT COUNT(*) FROM intraday_derived_closes").fetchone()[0]
         if not rows:
-            return {"dataset_id": SHARED_ID, "securities": 0, "daily_sessions": 0}
+            return {"dataset_id": SHARED_ID, "securities": 0, "daily_sessions": 0,
+                    "intraday_derived_close_rows": separate_rows}
         columns = {m[0]: m[0].replace(":", "_") for m in mappings}
         observed = pd.DataFrame(rows, columns=["identity", "date", "close"])
         observed["date"] = pd.to_datetime(observed["date"], errors="raise")
@@ -158,6 +170,8 @@ def publish_views() -> dict:
             "daily_sessions": len(wide),
             "monthly_marks": len(marks),
             "close_rows": len(rows),
+            "intraday_derived_close_rows": separate_rows,
+            "close_convention": "Legacy canonical closes preserved; reviewed CAS-bank intraday-derived closes stored separately by interval. No claim of official auction price or complete intraday session from derived close alone.",
             "last_session": str(observed["date"].max().date()),
             "securities": len(mappings),
             "source_origins": origins,
@@ -181,7 +195,7 @@ def publish_views() -> dict:
         _atomic_json(metadata, folder / "SHARED_MARKET_PROVENANCE.json")
         return {"dataset_id": SHARED_ID, "securities": len(mappings),
                 "daily_sessions": len(wide), "monthly_marks": len(marks),
-                "source_origins": origins}
+                "source_origins": origins, "intraday_derived_close_rows": separate_rows}
 
 
 def ingest(entries: list[tuple[dict, pd.DataFrame]], *, origin: str) -> dict:
@@ -195,6 +209,8 @@ def ingest(entries: list[tuple[dict, pd.DataFrame]], *, origin: str) -> dict:
         raise ValueError("Unsafe market-data provenance origin")
     inserted = 0
     reused = 0
+    derived_inserted = 0
+    derived_reused = 0
     with LOCK:
         with _connect() as conn:
             for mapping, frame in entries:
@@ -211,7 +227,23 @@ def ingest(entries: list[tuple[dict, pd.DataFrame]], *, origin: str) -> dict:
                     VALUES(?,?,?,?)
                     ON CONFLICT(identity) DO UPDATE SET display_symbol=excluded.display_symbol
                 """, (key, mapping["exchange_segment"], str(mapping["security_id"]), symbol))
+                interval = mapping.get("source_interval_minutes")
                 for stamp, close in observations:
+                    # Narrow, dated policy; the raw intraday close remains a
+                    # last-observation price, not a certified auction close.
+                    if type(interval) is int and interval > 0 and sessions.bank_cas_eligible(date.fromisoformat(stamp),key):
+                        current = conn.execute(
+                            "SELECT close FROM intraday_derived_closes WHERE identity=? AND session_date=? AND interval_minutes=?",
+                            (key,stamp,interval)).fetchone()
+                        if current is not None:
+                            if not math.isclose(current[0],close,rel_tol=1e-7,abs_tol=1e-5):
+                                raise ValueError("Conflicting intraday-derived Dhan closes require an explicit audit: "+key+" "+stamp)
+                            derived_reused += 1
+                        else:
+                            conn.execute("INSERT INTO intraday_derived_closes VALUES(?,?,?,?,?)",
+                                         (key,stamp,interval,close,digest))
+                            derived_inserted += 1
+                        continue
                     current = conn.execute(
                         "SELECT close FROM daily_closes WHERE identity=? AND session_date=?",
                         (key, stamp)).fetchone()
@@ -228,7 +260,9 @@ def ingest(entries: list[tuple[dict, pd.DataFrame]], *, origin: str) -> dict:
                              (origin, key, digest, len(observations),
                               datetime.now(timezone.utc).isoformat()))
         result = publish_views()
-    return {**result, "rows_appended": inserted, "rows_reused": reused}
+    return {**result, "rows_appended": inserted, "rows_reused": reused,
+            "intraday_derived_rows_appended": derived_inserted,
+            "intraday_derived_rows_reused": derived_reused}
 
 
 def ingest_prepared(dataset_id: str) -> dict:

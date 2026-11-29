@@ -71,6 +71,35 @@ class SharedMarketDataTests(unittest.TestCase):
         self.assertEqual(count, 90)
         self.assertAlmostEqual(close, self.prices["close"].iloc[20])
 
+    def test_cas_daily_and_intraday_close_conventions_remain_separate(self):
+        daily={**self.mapping,"security_id":"1023","column":"FEDERALBNK","source_interval_minutes":None}
+        minute={**daily,"source_interval_minutes":1,"source_sha256":"b"*64}
+        day=pd.to_datetime(["2026-10-15"])
+        a=pd.DataFrame({"close":[335.]},index=day)
+        b=pd.DataFrame({"close":[331.3]},index=day)
+        shared.ingest([(daily,a)],origin="daily")
+        result=shared.ingest([(minute,b)],origin="minute")
+        self.assertEqual(result["intraday_derived_rows_appended"],1)
+        self.assertEqual(result["rows_appended"],0)
+        replay=shared.ingest([(minute,b)],origin="minute_replay")
+        self.assertEqual(replay["intraday_derived_rows_reused"],1)
+        with shared._connect() as conn:
+            self.assertEqual(conn.execute("SELECT close FROM daily_closes").fetchall(),[(335.,)])
+            self.assertEqual(conn.execute("SELECT close FROM intraday_derived_closes").fetchall(),[(331.3,)])
+        with self.assertRaisesRegex(ValueError,"Conflicting intraday-derived Dhan closes"):
+            shared.ingest([(minute,b+1)],origin="minute_conflict")
+        with self.assertRaisesRegex(ValueError,"Conflicting Dhan closes"):
+            shared.ingest([(daily,a+1)],origin="daily_conflict")
+
+    def test_cas_intraday_first_does_not_become_daily_close(self):
+        day=pd.to_datetime(["2026-10-15"])
+        mapping={**self.mapping,"security_id":"1023","source_interval_minutes":1}
+        result=shared.ingest([(mapping,pd.DataFrame({"close":[331.3]},index=day))],origin="minute_first")
+        self.assertEqual(result["rows_appended"],0)
+        with shared._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM daily_closes").fetchone()[0],0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM intraday_derived_closes").fetchone()[0],1)
+
     def test_instruments_same_name_different_exchange_remain_distinct(self):
         alternate = {**self.mapping, "exchange_segment": "BSE_EQ",
                      "security_id": "500325", "source_sha256": "b" * 64}
