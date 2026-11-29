@@ -130,7 +130,24 @@ def _verified_summary(path,signature):
     return body,a,b,masks,not bool(rows)
 
 
-def _saved_windows(start,stop,wings,*,observed=None,statistics=None):
+def receipt_error_reason(exc):
+    # Fixed labels only: never expose arbitrary receipt or provider content.
+    if isinstance(exc,json.JSONDecodeError):return "invalid_json"
+    if isinstance(exc,UnicodeError):return "invalid_encoding"
+    if isinstance(exc,OSError):return "unreadable_file"
+    if isinstance(exc,KeyError):return "missing_required_field"
+    if isinstance(exc,(TypeError,AttributeError)):return "invalid_structure"
+    message=str(exc)
+    if message.startswith("Unsafe"):return "unsafe_or_oversized_file"
+    if message=="Receipt identity mismatch":return "request_identity_or_date_bounds"
+    if message=="Receipt integrity mismatch":return "payload_hash_or_data_structure"
+    if message=="Receipt changed during verification":return "changed_during_scan"
+    if message.startswith("Dhan expired-options") or message.startswith("Dhan option"):
+        return "option_payload_validation"
+    return "other_validation_error"
+
+
+def _saved_windows(start,stop,wings,*,observed=None,statistics=None,rejections=None):
     global _SCAN_ROOT
     root=service.DATA/"dhan_expired_options"
     coverage=defaultdict(list)
@@ -182,9 +199,11 @@ def _saved_windows(start,stop,wings,*,observed=None,statistics=None):
                 statistics["empty_verified_receipts"]+=int(empty)
             coverage[key].append((a,b))
             reused+=1
-        except (ValueError,TypeError,KeyError,OSError,AttributeError,UnicodeError):
+        except (ValueError,TypeError,KeyError,OSError,AttributeError,UnicodeError) as exc:
             _SCAN_CACHE.pop(p.name,None)
             rejected+=1
+            if rejections is not None:
+                rejections.append({"file":p.name,"reason":receipt_error_reason(exc)})
     return coverage,reused,rejected
 
 
