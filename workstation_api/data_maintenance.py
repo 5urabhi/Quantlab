@@ -397,6 +397,18 @@ def _mark(state,key,now):
                        if not _attempt_allowed({k:v},k,now)}
     _save_state(state)
 
+# NSE/CMTR/76941 (19 Oct 2026): special Sunday Muhurat trading.
+# The original receipt audit found exactly slots 305..374 on both indices.
+# This is a reviewed observed index grid, not a regular trading day, nor a
+# claim that all index observations or special-session instruments are certified.
+SPECIAL_INDEX_DATE="2026-11-08"
+SPECIAL_INDEX_SLOTS=frozenset(range(305,375))
+
+
+def _special_index_day(identity,day):
+    return identity in INDEX_IDENTITIES and day==SPECIAL_INDEX_DATE
+
+
 def _index_plan(source,other,start,stop,identity,state,now,*,limit=MAX_INDEX_WINDOWS):
     gaps=mp.missing_windows(start,stop,source["coverage"])
     gaps=[(a,b) for a,b in gaps if any((a+timedelta(days=i)).weekday()<5 for i in range((b-a).days))]
@@ -404,7 +416,8 @@ def _index_plan(source,other,start,stop,identity,state,now,*,limit=MAX_INDEX_WIN
     # Other observed complete index sessions establish market activity;
     # never infer an exchange holiday or missing session from a weekday.
     expected.update(d for d in other.get("complete",{}) if not source["days"].get(d))
-    missing=sorted(d for d in expected if start.isoformat()<=d<stop.isoformat())
+    missing=sorted(d for d in expected if start.isoformat()<=d<stop.isoformat()
+                   and not _special_index_day(identity,d))
     selected=[]
     for day in missing:
         d=date.fromisoformat(day)
@@ -445,13 +458,26 @@ def _index_pass(cfg,state,now,stop,progress,should_stop):
         final=mp._history(identity,today)
         # Include the current day's closed receipt in observed completeness;
         # the historical baseline deliberately excludes today.
-        complete=sum(len(bars)==mp.MINUTES for d,bars in final["days"].items() if start.isoformat()<=d<stop.isoformat())
-        partial=sum(0<len(bars)<mp.MINUTES for d,bars in final["days"].items() if start.isoformat()<=d<stop.isoformat())
+        complete=sum(len(bars)==mp.MINUTES for d,bars in final["days"].items()
+                     if start.isoformat()<=d<stop.isoformat() and not _special_index_day(identity,d))
+        partial=sum(0<len(bars)<mp.MINUTES for d,bars in final["days"].items()
+                    if start.isoformat()<=d<stop.isoformat() and not _special_index_day(identity,d))
+        special=[]
+        if start.isoformat()<=SPECIAL_INDEX_DATE<stop.isoformat():
+            bars=final["days"].get(SPECIAL_INDEX_DATE,{})
+            seen=set(bars)
+            special.append({"session":SPECIAL_INDEX_DATE,"observed_minutes":len(seen),
+                            "reviewed_observed_grid_match":seen==SPECIAL_INDEX_SLOTS,
+                            "missing_reviewed_slots":len(SPECIAL_INDEX_SLOTS-seen),
+                            "outside_reviewed_slots":len(seen-SPECIAL_INDEX_SLOTS),
+                            "excluded_from_regular_session_counts":True})
+        special_review=any(not row["reviewed_observed_grid_match"] for row in special)
         uncovered=mp.missing_windows(start,stop,final["coverage"])
         uncovered=[(a,b) for a,b in uncovered if any((a+timedelta(days=i)).weekday()<5 for i in range((b-a).days))]
         missing_observed=sum(not final["days"].get(d) for d in missing)
-        result[identity]={"state":"partial" if provider_rate_limited or errors or uncovered or partial or missing_observed or final["rejected_receipts"] or final["omitted_receipts"] else "checked",
+        result[identity]={"state":"partial" if provider_rate_limited or errors or uncovered or partial or missing_observed or special_review or final["rejected_receipts"] or final["omitted_receipts"] else "checked",
                           "complete_observed_sessions":complete,"partial_observed_sessions":partial,
+                          "special_sessions":special,"special_session_review_required":special_review,
                           "uncovered_request_windows":len(uncovered),"missing_other_index_observed_sessions":missing_observed,
                           "rejected_receipts":final["rejected_receipts"],"omitted_receipts":final["omitted_receipts"],
                           "downloaded_windows":downloaded,"failed_windows":errors,
