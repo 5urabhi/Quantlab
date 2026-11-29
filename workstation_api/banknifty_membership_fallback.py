@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 from . import pit_index as pit, banknifty_constituents as bank
 from . import dhan_workspace as dw, historical_alpha as h
+from . import banknifty_membership_review as review
 
 
 def _resolved(symbols,catalog):
@@ -105,6 +106,22 @@ def supplement(dates,pinned,conflicts):
                 audit["official_receipt_hashes"][day]=info["source_sha256"]
             except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
                 audit["official_receipt_failures"][day]=type(exc).__name__
+        # More authoritative same-day evidence wins. Only the explicit reviewed
+        # interval can bridge a stale archive; never extend its global coverage.
+        remaining=[d for d in wanted if d not in out and review.FIRST<=d<=review.LAST]
+        if remaining:
+            try:
+                anchor_map,anchor_meta=local_archive([review.ANCHOR],catalog)
+                if audit["local_archive"].get("state")=="overlap_conflict":
+                    raise ValueError("Reconstructed archive has conflicting pinned overlap")
+                anchor=anchor_map.get(review.ANCHOR)
+                additions,bridge=review.reconstruct(remaining,anchor,out,conflicts)
+                bridge["anchor_source_sha256"]=anchor_meta.get("source_sha256")
+                audit["reviewed_bridge"]=bridge
+                for day,values in additions.items():
+                    out[day]=values;source[day]="reviewed_notice_continuity_reconstruction"
+            except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
+                audit["reviewed_bridge"]={"state":"blocked","reason":str(exc)[:180]}
     audit["remaining_missing_dates"]=sorted(set(dates)-set(out))
     audit["recovered_dates"]=sorted(set(out)-set(pinned))
     return out,audit

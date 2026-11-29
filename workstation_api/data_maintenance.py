@@ -19,6 +19,7 @@ from . import (service, market_patterns as mp, cockpit_sources, dhan_workspace a
                options_history_sync as options, recorder_storage, job_safety, nse_session_policy as sessions)
 
 from . import historical_gap_registry as gap_registry
+from . import banknifty_constituents as bank_constituents
 
 IST=ZoneInfo("Asia/Kolkata")
 DEFAULT={"enabled":False,"index":True,"constituents":True,"options":True,"bank_panel":False,
@@ -935,6 +936,10 @@ def _worker(submit):
         try:
             with LOCK:
                 cfg=config();state=_state()
+            # Capture the official same-day list before open independently of
+            # the Dhan token, provider cooldown, and slower history job cadence.
+            if cfg.get("enabled") and cfg.get("constituents"):
+                bank_constituents.maybe_refresh_current_membership(maintenance=True)
             if _due(cfg,state,_now()):
                 submit()
         except (OSError,ValueError,TypeError,RuntimeError):
