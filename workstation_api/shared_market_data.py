@@ -6,6 +6,7 @@ because NIFTY 50 and BANK NIFTY have different historical universes.
 """
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import date, timedelta, datetime, timezone
 from pathlib import Path
 from threading import RLock
@@ -42,7 +43,6 @@ def configure_concurrency():
     or switch journal mode from a replay reader. If another process holds a
     conflicting lock, report the failure and leave the database unchanged.
     """
-    from contextlib import closing
     target=database_path()
     target.parent.mkdir(parents=True,exist_ok=True)
     with LOCK, closing(sqlite3.connect(target,timeout=8)) as conn:
@@ -137,7 +137,7 @@ def _atomic_json(value: dict, path: Path):
 def publish_views() -> dict:
     """Materialize one shared daily/monthly model view from canonical SQLite."""
     with LOCK:
-        with _connect() as conn:
+        with closing(_connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT identity,session_date,close FROM daily_closes ORDER BY session_date,identity"
             ).fetchall()
@@ -212,7 +212,7 @@ def ingest(entries: list[tuple[dict, pd.DataFrame]], *, origin: str) -> dict:
     derived_inserted = 0
     derived_reused = 0
     with LOCK:
-        with _connect() as conn:
+        with closing(_connect()) as conn, conn:
             for mapping, frame in entries:
                 key = _identity(mapping)
                 symbol = str(mapping.get("display_symbol") or mapping.get("column") or key)
