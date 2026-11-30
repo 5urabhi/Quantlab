@@ -167,6 +167,53 @@ class PaperExecutionTests(TestCase):
         with self.assertRaises(ValueError):
             replay.replay(**args,fee_floor_per_side=30.)
 
+    def test_matrix_selects_only_verified_predecision_contracts(self):
+        from contextlib import closing
+        from workstation_api import banknifty_execution_matrix as matrix, advanced_options
+        # Both sides in the original chain at each strike. The fourth identity
+        # has no recorded depth and must not become a selectable contract.
+        stamp=paper._iso(NOW-timedelta(seconds=2))
+        contracts=[]
+        for identity,strike,side in ((CE,63000.,"CE"),(PE,63000.,"PE"),
+                                      (HIGH,63100.,"CE"),("NSE_FNO:1004",63100.,"PE")):
+            contracts.append({"identity":identity,"strike":strike,"option_type":side,
+                              "expiry":EXPIRY,"lot_size":30,"oi":1000,"volume":2000,
+                              "contract_master_verified":True,"quote_valid":True})
+        chain={"underlying":"BANKNIFTY","underlying_spot":63000.,"expiry":EXPIRY,
+               "received_utc":stamp,"read_only":True,"contracts":contracts}
+        payload=json.dumps(chain,sort_keys=True,separators=(",",":"))
+        with live_market._database() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS option_chain_observations(
+                        underlying TEXT,expiry TEXT,captured_utc TEXT,
+                        snapshot_sha256 TEXT,normalized_json TEXT,
+                        PRIMARY KEY(underlying,expiry,captured_utc))""")
+            db.execute("""INSERT INTO option_chain_observations
+                        (underlying,expiry,captured_utc,snapshot_sha256,normalized_json)
+                        VALUES(?,?,?,?,?)""",("BANKNIFTY",EXPIRY,stamp,
+                        sha256(payload.encode()).hexdigest(),payload))
+        self.save(NOW-timedelta(seconds=1),CE,bid=299,ask=300)
+        self.save(NOW-timedelta(seconds=1),PE,bid=304,ask=305)
+        self.save(NOW-timedelta(seconds=1),HIGH,bid=99,ask=100)
+        # A more attractive future book cannot change the selected identity.
+        self.save(NOW+timedelta(seconds=2),CE,bid=299,ask=300)
+        self.save(NOW+timedelta(seconds=3),HIGH,bid=299,ask=300)
+        self.save(NOW+timedelta(seconds=4),CE,bid=249,ask=250)
+        self.save(NOW+timedelta(seconds=61),CE,bid=310,ask=311)
+        with closing(advanced_options._read_database()) as db:
+            candidates,state=matrix.select_at(db,NOW,100000.,1,0.)
+            self.assertEqual(state,"selected")
+            by_kind={c["kind"]:c for c in candidates}
+            self.assertEqual(set(by_kind),{"long_ce","long_pe","bull_call_debit"})
+            self.assertEqual([b["identity"] for b in by_kind["bull_call_debit"]["legs"]],[CE,HIGH])
+            selected=by_kind["long_ce"]
+            self.assertEqual(selected["legs"][0]["identity"],CE)
+            result=matrix.scenario(db,selected,NOW,1,1000,100000.,0.,NOW+timedelta(minutes=2))
+        self.assertTrue(result["exit_complete"])
+        self.assertEqual(result["entries"][0]["vwap"],300.)
+        self.assertEqual(result["total_fees_inr"],60.)
+        self.assertEqual(result["net_pnl_inr"],240.)
+        self.assertEqual(result["cost_breakdown"]["net_inr"],240.)
+
     def test_subminute_replay_does_not_select_best_later_exit(self):
         self.save(NOW+timedelta(seconds=2),bid=99,ask=100)
         self.save(NOW+timedelta(seconds=8),bid=110,ask=111)
