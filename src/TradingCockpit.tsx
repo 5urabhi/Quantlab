@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {Clock3, RefreshCw, ShieldCheck, Radio, History, ClipboardList, Settings2, ArrowRight, BarChart3, Code2} from 'lucide-react'
 import {nseMarketWindow} from './tradingMarketSession'
+import {indiaDate as currentIndiaDate,shiftIndiaDay} from './indiaMarketClock'
 import SavedCaptureReview from './SavedCaptureReview'
 import MarketReplayPanel from './MarketReplayPanel'
 import StrategyWorkbench from './StrategyWorkbench'
@@ -35,7 +36,7 @@ type TradeJournal = {trades:ManualTrade[];summary:{open:number;closed:number;clo
 const api = marketApi
 const fmt=(v:number|null|undefined,digits=2)=>v===null||v===undefined?'—':v.toLocaleString('en-IN',{maximumFractionDigits:digits})
 const post=(path:string,body:unknown)=>marketPost<unknown>(path,body)
-const indiaDate=(offsetDays=0)=>{const d=new Date();d.setUTCDate(d.getUTCDate()+offsetDays);return d.toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'})}
+const indiaDate=(offsetDays=0)=>shiftIndiaDay(currentIndiaDate(),offsetDays)
 
 export type TradingCockpitView=CockpitView
 export default function TradingCockpit({selectedView,focusLive,integrated=false,
