@@ -56,3 +56,7 @@ The documented Dhan historical data API can provide daily BankNIFTY price-index 
 ## Focused source diagnostics
 
 Run `scripts.diagnose_banknifty_reference_gaps --shared-root ROOT --underlying-report REPORT` after successful daily broker sync and corporate action intake. It reads exact observed index slots for the unresolved dates, computes common missing intervals among active indices (not among absent sources), compares explicit split/bonus boundaries in original cash minute and daily sources, and saves an independent report. The candidate multiplier and continuity classification are retrospective diagnostics, not proof of adjustment convention, and never authorize mutation or repair. No provider request, training or order routing is performed.
+
+## Isolated BankNIFTY gap probe
+
+`scripts.probe_banknifty_minute_gaps --shared-root ROOT --underlying-report REPORT --download --confirm-reviewed` uses cached broker daily observations plus the existing unclassified-calendar review and verified partial original minute receipts. Neighboring dates are grouped into bounded requests. It archives checksum-bound replies under `data/dhan/banknifty_gap_probe`, outside the canonical minute source discovery paths, and compares overlaps and new slots without promoting data. It stops on provider errors and reuses completed windows. Review conflicts and gaps before any separate promotion after the active benchmark finishes. A successful request does not establish that missing candles were recovered.
