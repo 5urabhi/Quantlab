@@ -28,6 +28,38 @@ REVIEWED = {
 }
 
 
+# Exact saved BankNIFTY signatures rechecked by the isolated Dhan probe.
+# No valid missing candle was recovered; overlapping valid candles agreed.
+# Peer indices were not separately re-requested by that probe.
+PROBE_AUDIT_RECEIPT = "banknifty_reference_diagnostics_f700b8b2de5f4342951726090e64f348.json"
+PROBE_REPAIR_RECEIPT = "banknifty_minute_gap_probe_2a6cb85fccdd4388a57e971d709cae92.json"
+_PROBE_DATES = (
+    "2022-04-11","2022-04-12","2022-04-13","2022-04-18","2022-04-19",
+    "2022-04-20","2022-04-21","2022-04-22","2022-04-25","2022-04-26",
+    "2022-04-27","2022-04-28","2022-04-29","2022-05-02","2022-05-04",
+    "2022-05-05","2022-05-06","2022-05-09","2022-05-10","2022-05-11",
+    "2022-05-12","2022-05-13","2022-05-16","2022-05-17","2022-05-18",
+    "2022-05-19","2022-05-20","2022-05-23","2022-05-24","2022-05-25",
+    "2022-05-26","2022-05-27",
+)
+_PROBE_PATTERN = (("09:30","09:31"),("10:30","10:31"),("11:30","11:31"),
+                  ("12:30","12:31"),("13:30","13:31"),("14:14","14:15"),
+                  ("14:30","14:31"))
+PROBE_REVIEWED = {
+    ("INDEX:BANKNIFTY",day):_PROBE_PATTERN for day in _PROBE_DATES
+}
+PROBE_REVIEWED.update({
+    ("INDEX:BANKNIFTY","2022-04-26"):tuple(("14:15","14:16") if a=="14:14" else (a,b) for a,b in _PROBE_PATTERN),
+    ("INDEX:BANKNIFTY","2022-05-16"):tuple(r for r in _PROBE_PATTERN if r[0]!="14:14"),
+    ("INDEX:BANKNIFTY","2022-05-18"):tuple(r for r in _PROBE_PATTERN if r[0] not in ("10:30","12:30")),
+    ("INDEX:BANKNIFTY","2022-05-20"):tuple(("10:14","10:15") if a=="09:30" else (a,b) for a,b in _PROBE_PATTERN),
+    ("INDEX:BANKNIFTY","2022-01-27"):(("14:15","14:16"),),
+    **{("INDEX:BANKNIFTY",day):(("15:29","15:30"),) for day in (
+        "2022-12-15","2023-02-02","2023-04-11","2023-04-26")},
+})
+REVIEWED.update(PROBE_REVIEWED)
+
+
 def _minute(value):
     hour, minute = map(int, value.split(":"))
     if not 0 <= hour < 24 or not 0 <= minute < 60:
@@ -81,6 +113,8 @@ def classify_worklist(rows):
                    (identity=="INDEX:NIFTY50" and slots==_slots((("10:22","10:25"),)))))
         if incident:
             kind="confirmed_exchange_feed_incident"
+        elif reviewed and (identity,day) in PROBE_REVIEWED:
+            kind="reviewed_persistent_dhan_gap"
         elif len(slots)>=360:
             kind="whole_session_missing_review"
         elif slots==frozenset({374}) and shared>=2:
@@ -93,8 +127,8 @@ def classify_worklist(rows):
             "classification":kind,"max_shared_instruments":shared,
             "persistent_dhan_gap_reviewed":reviewed,
             "automatic_dhan_retry_suppressed":reviewed,
-            "audit_receipt":AUDIT_RECEIPT if reviewed else None,
-            "repair_receipt":REPAIR_RECEIPT if reviewed else None,
+            "audit_receipt":(PROBE_AUDIT_RECEIPT if (identity,day) in PROBE_REVIEWED else AUDIT_RECEIPT) if reviewed else None,
+            "repair_receipt":(PROBE_REPAIR_RECEIPT if (identity,day) in PROBE_REVIEWED else REPAIR_RECEIPT) if reviewed else None,
             "incident_sources":[INCIDENT_SOURCE,EXCHANGE_REPORT] if incident else [],
             "missing_slots_remain_missing":True,
         }
