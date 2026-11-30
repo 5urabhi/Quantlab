@@ -868,7 +868,7 @@ try{
    await page.getByRole('heading',{name:'Your connections',exact:true}).waitFor()
    await page.getByRole('region',{name:'Connections overview'}).waitFor()
    // Verify the actual local status endpoint without contacting Dhan.
-   const renewalReply=await page.request.get('/api/dhan/session-renewal')
+   const renewalReply=await page.request.get(new URL('/api/dhan/session-renewal',base).href)
    assert.ok(renewalReply.ok(),'Dhan renewal status must be served by the local API')
    assert.equal(typeof (await renewalReply.json()).enabled,'boolean')
    // Exercise one-time consent and reversal in the visible landing card
@@ -888,7 +888,8 @@ try{
        next_check_utc:'2026-11-30T04:00:00+00:00'}})
    })
    // Reload the landing route so the initial status fetch is controlled.
-   await page.reload()
+   await page.reload({waitUntil:'domcontentloaded'})
+   await top('Settings')
    const renewal=page.getByRole('region',{name:'Connections overview'}).getByRole('region',{name:'Automatic Dhan token renewal'})
    const enable=renewal.getByRole('button',{name:'Enable automatic renewal',exact:true})
    await enable.waitFor()
