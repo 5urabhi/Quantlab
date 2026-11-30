@@ -92,7 +92,7 @@ def _fetch_vintages(key,series,left,stop,*,live_guard=None):
     return None,None,attempts
 
 
-def backfill(start,stop,*,confirmed=False,live_guard=None):
+def backfill(start,stop,*,confirmed=False,live_guard=None,factors=None):
     now=m._now()
     if confirmed is not True:
         raise ValueError("Explicit authorization and review of FRED/ALFRED source terms required")
@@ -104,10 +104,14 @@ def backfill(start,stop,*,confirmed=False,live_guard=None):
     key=os.getenv("FRED_API_KEY","").strip()
     if not key:
         return {"state":"fred_key_not_configured","factors":{}}
+    chosen=tuple(feeds.FRED_SERIES) if factors is None else tuple(factors)
+    if not chosen or len(chosen)!=len(set(chosen)) or any(f not in feeds.FRED_SERIES for f in chosen):
+        raise ValueError("Select distinct supported FRED factors")
     result={}
     rate_limited=False
     left=start-timedelta(days=10)
-    for factor,series in feeds.FRED_SERIES.items():
+    for factor in chosen:
+        series=feeds.FRED_SERIES[factor]
         if rate_limited:
             result[factor]={"state":"deferred_provider_rate_limit"}
             continue
