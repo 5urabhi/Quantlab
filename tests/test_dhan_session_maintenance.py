@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from datetime import datetime, timezone
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -29,6 +30,9 @@ class RenewalTests(TestCase):
     def setUp(self):
         session.BLOCKED_FINGERPRINT = ""
         session.BLOCKED_UNTIL = 0
+        session.COOLDOWN_UNTIL = 0
+        market=patch.object(session.auto_option_depth,"_market_open",return_value=False)
+        market.start();self.addCleanup(market.stop)
 
     def test_explicit_opt_in_is_required(self):
         with patch.object(session.auto_option_depth, "_config",
@@ -43,6 +47,7 @@ class RenewalTests(TestCase):
         with patch.object(session.auto_option_depth, "_config",
                           return_value={"enabled": True,
                                         "allow_token_renewal": True}), \
+             patch.object(session,"_local_credentials_match",return_value=True), \
              patch.dict(os.environ, {"DHAN_ACCESS_TOKEN": "VALID_OLD_TOKEN_123456789"}), \
              patch.object(session.dhan_auth, "check_profile",
                           return_value={"ok": True, "token_valid": True,
@@ -132,3 +137,59 @@ class RenewalTests(TestCase):
             self.assertNotIn(old, str(value))
             self.assertNotIn("secret broker response", str(value))
             self.assertEqual(dotenv_values(target)["DHAN_ACCESS_TOKEN"], old)
+
+
+    def test_renewal_consent_independent_of_recorder(self):
+        with patch.object(session.auto_option_depth,"_config",return_value={"enabled":False,"allow_token_renewal":True}), \
+             patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":"VALID_OLD_TOKEN_123456789"}), \
+             patch.object(session.dhan_auth,"check_profile",return_value={"ok":True,"token_valid":True,"seconds_remaining":36000}), \
+             patch.object(session,"_local_credentials_match",return_value=True):
+            self.assertEqual(session.maintain()["state"],"valid")
+
+    def test_quiet_window_and_preopen(self):
+        # Monday 08:30 IST: a token expiring at 14:30 should be renewed pre-open.
+        preopen=datetime(2026,11,30,3,0,tzinfo=timezone.utc)
+        self.assertTrue(session._due(6*3600,preopen))
+        self.assertFalse(session._due(10*3600,preopen))
+        intraday=datetime(2026,11,30,5,0,tzinfo=timezone.utc)
+        with patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+             patch.object(session.auto_option_depth,"_market_open",return_value=True), \
+             patch.object(session.dhan_auth,"check_profile",return_value={"ok":True,"token_valid":True,"seconds_remaining":3600}), \
+             patch.object(session,"_local_credentials_match",return_value=True), \
+             patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":"VALID_OLD_TOKEN_123456789"}), \
+             patch.object(session,"_rotate") as rotate:
+            self.assertEqual(session.maintain(now=intraday)["state"],"waiting_for_quiet_window")
+            rotate.assert_not_called()
+
+    def test_profile_cooldown_and_unknown_expiry_do_not_rotate(self):
+        with patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+             patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":"VALID_OLD_TOKEN_123456789"}), \
+             patch.object(session.dhan_auth,"check_profile",return_value={"ok":False,"token_valid":None,"code":"profile_rate_limited","provider_retry_after_seconds":900}) as check:
+            self.assertEqual(session.maintain()["state"],"provider_cooldown")
+            self.assertEqual(session.maintain()["state"],"provider_cooldown")
+            self.assertEqual(check.call_count,1)
+        session.COOLDOWN_UNTIL=0
+        with patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+             patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":"VALID_OLD_TOKEN_123456789"}), \
+             patch.object(session.dhan_auth,"check_profile",return_value={"ok":False,"token_valid":None}), \
+             patch.object(session,"_rotate") as rotate:
+            self.assertEqual(session.maintain()["state"],"profile_unverified")
+            rotate.assert_not_called()
+
+    def test_concurrent_credential_update_lock(self):
+        with TemporaryDirectory() as temp, patch.object(session.service,"ROOT",Path(temp)):
+            with session.credential_lock():
+                with self.assertRaisesRegex(ValueError,"already in progress"):
+                    with session.credential_lock():
+                        self.fail("Concurrent rotation acquired the lock")
+            with session.credential_lock():
+                self.assertTrue((Path(temp)/".dhan_renewal.lock").is_file())
+
+    def test_status_poll_is_secret_free_and_does_not_call_provider(self):
+        with patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+             patch.object(session.dhan_auth,"check_profile") as check, \
+             patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":"VALID_OLD_TOKEN_123456789"}):
+            status=session.status()
+            self.assertTrue(status["enabled"])
+            self.assertNotIn("VALID_OLD_TOKEN_123456789",str(status))
+            check.assert_not_called()

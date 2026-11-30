@@ -142,3 +142,25 @@ test('every supported launcher alias opens only the current React/FastAPI workst
     assert.doesNotMatch(readFileSync(join(root,'scripts/start.sh'),'utf8'),/8501|streamlit/i)
   }finally{rmSync(temp,{recursive:true,force:true})}
 })
+
+
+test('Indian market dates ignore the browser host timezone, including midnight and leap days',()=>{
+  const script=`
+    import assert from 'node:assert/strict';
+    import {indiaDate,indiaYearsAgo,shiftIndiaDay,indiaStoredDay,indiaStamp} from './src/indiaMarketClock.ts';
+    const before=Date.parse('2026-11-29T18:29:59Z');
+    const after=Date.parse('2026-11-29T18:30:00Z');
+    assert.equal(indiaDate(before),'2026-11-29');
+    assert.equal(indiaDate(after),'2026-11-30');
+    assert.equal(indiaStoredDay('2026-11-29T18:30:00+00:00'),'2026-11-30');
+    assert.equal(indiaStoredDay('2026-11-29'),'2026-11-29');
+    assert.equal(indiaStoredDay('2026-11-29T23:30:00'),'2026-11-29');
+    assert.equal(shiftIndiaDay(indiaDate(after),-1),'2026-11-29');
+    assert.equal(indiaYearsAgo(1,Date.parse('2024-02-29T07:00:00Z')),'2023-02-28');
+    assert.match(indiaStamp('2026-11-29T18:30:00Z'),/IST$/);
+  `;
+  for(const tz of ['America/Los_Angeles','UTC','Asia/Kolkata']){
+    const result=spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',script],{cwd:root,env:{...process.env,TZ:tz},encoding:'utf8'});
+    assert.equal(result.status,0,tz+': '+result.stderr);
+  }
+})

@@ -13,6 +13,7 @@ from hashlib import sha256
 import json
 import sqlite3
 
+from .india_market_clock import india_today
 from . import data_orchestrator, model_data_manager, model_registry, service, columnar_cache, zerodha_fallback
 
 PARAMETERS = frozenset({"assets", "train_window", "target", "ticker", "quote"})
@@ -92,7 +93,7 @@ def _receipt(model_id: str, dataset_id: str | None, params: dict,
     # download window. The actual executor additionally re-checks mappings.
     locked = {
         "model": model_id, "source": dataset_id, "params": params,
-        "as_of": date.today().isoformat(),
+        "as_of": india_today().isoformat(),
         "status": result.get("status"),
         "runnable": result.get("runnable"),
         "selected_assets": result.get("selected_assets"),

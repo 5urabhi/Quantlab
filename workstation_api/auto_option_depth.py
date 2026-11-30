@@ -766,6 +766,8 @@ def _run(stop: Event) -> None:
                     initial_cfg = cfg
                     last_packet_monotonic = time.monotonic()
                     while not stop.is_set() and _market_open():
+                        if os.getenv('DHAN_ACCESS_TOKEN', '').strip() != token:
+                            break  # Reconnect using the replacement token.
                         if time.monotonic() >= next_refresh or _config() != initial_cfg:
                             new_cfg = _config()
                             # Resubscribe by reconnecting only when exact IDs change.
@@ -882,6 +884,9 @@ def arm(settings: dict, *, confirm_live_data: bool) -> dict:
             "Stop the separate manual Trading Cockpit live stream before "
             "arming the four-socket BANKNIFTY recorder plus all-option quote feed")
     with LOCK:
+        # Arming a recorder is not consent to rotate credentials, and must
+        # not overwrite existing separately granted renewal consent.
+        normalized['allow_token_renewal'] = _config()['allow_token_renewal']
         _save_config(normalized)
         _ensure_worker()
     return status()

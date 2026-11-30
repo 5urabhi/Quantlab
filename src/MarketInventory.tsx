@@ -1,4 +1,5 @@
 import {useEffect,useState} from 'react'
+import {indiaStamp} from './indiaMarketClock'
 import {Database,RefreshCw,Search,ArrowRight,Download,HardDrive,Clock3} from 'lucide-react'
 import {marketApi,readableError} from './tradingCockpitApi'
 import ContextDrawer from './ContextDrawer'
@@ -13,7 +14,7 @@ type Entry={source:string;identity:string;name:string;resolution:string;count:nu
 type Report={library_id:string;checked_utc:string;sources:Source[];items:Entry[];total:number;page:number;has_more:boolean;cache_age_seconds:number;note:string}
 type Records={columns:string[];rows:(string|number|null)[][];has_more:boolean;before:string|null;note:string}
 const fmt=(n:number|null|undefined)=>n==null?'Not verified':n.toLocaleString('en-IN')
-const stamp=(s:string|null|undefined)=>!s?'—':s.length===10?s:s.replace('T',' ').replace('+00:00',' UTC').replace(/\.\d{1,6} UTC$/,' UTC')
+const stamp=indiaStamp
 const stateText=(s:string)=>(({stored:'Stored rows',receipt:'Saved receipts',empty:'Empty',not_recorded:'Not recorded',partial:'Partial inventory',not_verified:'Needs inspection'} as Record<string,string>)[s]||s)
 const evidenceText=(s:string)=>(({stored_rows:'Stored database rows',receipt_count_csv_edges:'Receipt count + actual file endpoints',receipt_timestamps:'Saved response timestamps',archive_manifest:'Archive manifest'} as Record<string,string>)[s]||s)
 const sqlSources=new Set(['daily_closes','constituent_quotes','constituent_derivative_quote','constituent_derivative_oi','live_ticks','live_minute_bars','option_quote','option_oi','option_chain','live_depth_books','depth_features','sector_history','prospective_signals','market_context','market_event_receipts','market_news'])

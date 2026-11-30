@@ -4,6 +4,9 @@
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+# Process-local fallback for legacy local-date code. No OS timezone change.
+# Market logic must still use explicit Asia/Kolkata; source instants stay UTC.
+export TZ=Asia/Kolkata
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 
 info() { printf '\n==> %s\n' "$*"; }
