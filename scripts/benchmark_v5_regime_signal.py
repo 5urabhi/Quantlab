@@ -101,7 +101,7 @@ def design(data):
     return x,names
 
 
-def fit_features(x,vol,rows):
+def fit_features(x,vol,rows,*,interactions=True):
     """All column selection, scaling and volatility boundaries fit-only."""
     keep=np.isfinite(x[rows]).mean(0)>=.10
     if not keep.any():raise ValueError("No supported domestic features")
@@ -112,7 +112,8 @@ def fit_features(x,vol,rows):
     indicators=np.eye(3,dtype=np.float32)[regime]
     pooled=np.column_stack((z,indicators))
     # Shared main effects and low/high regime interactions, medium reference.
-    interacted=np.column_stack((pooled,z*indicators[:,0,None],z*indicators[:,2,None]))
+    interacted=(np.column_stack((pooled,z*indicators[:,0,None],z*indicators[:,2,None]))
+                if interactions else None)
     return pooled,interacted,regime,{"columns_kept":np.flatnonzero(keep).tolist(),
              "normalizer":{k:v.tolist() for k,v in normalizer.items()},
              "volatility_cutoffs_bps_per_minute":bounds.tolist()}
@@ -148,13 +149,14 @@ def score_one(data,k,x,vol,split):
                                   model.decision_function(matrix[scm]))
         predictions[name]=p
         models[name]={"calibration":params,"fit_sessions":len(np.unique(days[trm]))}
+    del matrix,b
     for name in ("raw_return","scaled_return","recent_scaled_return"):
         rr=tr
         matrix=a
         if name=="recent_scaled_return":
             recent=split["fit"][-252:]
             recent_rows=fit[np.isin(days[fit],recent)]
-            matrix,_,_,recent_meta=fit_features(x,vol,recent_rows)
+            matrix,_,_,recent_meta=fit_features(x,vol,recent_rows,interactions=False)
             rr=tr[np.isin(days[tr],recent)]
         target=ret[rr] if name=="raw_return" else ret[rr]/scale[rr]
         model=Ridge(alpha=1000.)
