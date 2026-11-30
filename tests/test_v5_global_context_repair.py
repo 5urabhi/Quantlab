@@ -90,3 +90,57 @@ class GlobalContextRepairTests(TestCase):
                 stored=json.loads(next((root/"results").glob("*.json")).read_text())
                 self.assertEqual(stored["state"],"paused_provider_rate_limit")
                 self.assertEqual(len(stored["attempts"]),1)
+
+
+    def test_late_first_stored_vintage_is_audited_not_backdated(self):
+        import sqlite3
+        event=datetime(2024,1,2,tzinfo=timezone.utc)
+        end=event+timedelta(days=10)
+        with sqlite3.connect(":memory:") as db:
+            r.mc._setup(db)
+            for receipt,lag in (("original",8),("revision",20)):
+                stamp=r.mc._iso(event+timedelta(days=lag))
+                db.execute("INSERT INTO market_context_imports VALUES(?,?,?,?,?,?)",
+                           (receipt,"FRED:DEXINUS","archive",stamp,"fixture",1))
+                db.execute("INSERT INTO market_context_observations VALUES(?,?,?,?,?)",
+                           ("USDINR_CLOSE",r.mc._iso(event),stamp,83.,receipt))
+            audit=r.release_lag_audit(db,event,end)["USDINR_CLOSE"]
+            self.assertEqual(audit["distinct_events"],1)
+            self.assertEqual(audit["median_first_stored_availability_lag_days"],8.)
+            self.assertEqual(audit["events_first_stored_available_after_7_days"],1)
+            timelines,_=r.mc.load_timelines(db,event,end,"archive")
+            result=r.missing_reasons([date(2024,1,5),date(2024,1,11)],timelines)
+            self.assertEqual(result["USDINR_CLOSE"],{"no_asof_observation":1,
+                             "latest_event_older_than_7_days_or_future":1})
+
+    def test_verified_prior_window_skips_only_existing_receipt(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import sqlite3
+        import json
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/"results").mkdir();path=root/"context.sqlite"
+            a={"factor":"USDINR_CLOSE","from":"2024-01-01","to_exclusive":"2024-05-01"}
+            b={**a,"from":"2024-05-01","to_exclusive":"2024-08-01"}
+            def record(item,digest):
+                return {**item,"result":{"factors":{"USDINR_CLOSE":{
+                    "state":"saved","receipt_sha256":digest}}}}
+            (root/"results"/"banknifty_v5_daily_context_repair_fixture.json").write_text(
+                json.dumps({"version":"v5_daily_context_repair_v1","manifest_sha256":"manifest",
+                            "attempts":[record(a,"exists"),record(b,"missing")]}))
+            with sqlite3.connect(path) as db:
+                r.mc._setup(db)
+                db.execute("INSERT INTO market_context_imports VALUES(?,?,?,?,?,?)",
+                           ("exists","FRED:DEXINUS","archive","2024-02-01T00:00:00+00:00","fixture",1))
+                db.execute("INSERT INTO market_context_raw_reports VALUES(?,?,?)",("exists","sha","fixture"))
+                db.execute("INSERT INTO market_context_observations VALUES(?,?,?,?,?)",
+                           ("USDINR_CLOSE","2024-01-02T00:00:00+00:00","2024-01-08T00:00:00+00:00",83.,"exists"))
+            with patch.object(r.shared_market_data,"database_path",return_value=path):
+                self.assertEqual(r.verified_prior_windows(root,"manifest"),{r.window_key(a):"exists"})
+                self.assertEqual(r.verified_prior_windows(root,"different-manifest"),{})
+
+    def test_round_robin_does_not_starve_other_factors(self):
+        a,b,c=[{"factor":k,"from":start,"to_exclusive":"2024-05-01"}
+               for k,start in (("USDINR_CLOSE","2024-03-01"),("USDINR_CLOSE","2024-01-01"),
+                               ("NASDAQ_CLOSE","2024-01-01"))]
+        self.assertEqual(r.fair_plan([a,b,c],("USDINR_CLOSE","NASDAQ_CLOSE")),[a,c,b])
