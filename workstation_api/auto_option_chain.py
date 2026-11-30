@@ -106,7 +106,9 @@ def _status(**updates) -> None:
 def status() -> dict:
     with LOCK:
         snapshot = dict(STATE)
-    return {**snapshot,
+    renewal=dhan_session_maintenance.status()
+    return {**snapshot, "token_maintenance":renewal["state"],
+            "token_maintenance_message":renewal["message"],
             "storage_health": auto_option_depth.recorder_storage.status("option_chain"),
             "armed": _enabled(), "market_regular_hours": _market_open(),
             "token_renewal_opted_in": bool(auto_option_depth._config().get("allow_token_renewal")),
@@ -140,24 +142,11 @@ def _run(stop: Event) -> None:
         current_day = ""
         master_ready_today = False
         failures = 0
-        next_token_check = 0.0
         while not stop.is_set():
             if not _enabled():
                 _status(state="disabled", last_error=None)
                 stop.wait(10)
                 continue
-            # Token checks also run overnight. An eligible token can be renewed
-            # before the next market open, but only after separate opt-in.
-            if time.monotonic() >= next_token_check:
-                try:
-                    auth = dhan_session_maintenance.maintain()
-                    _status(token_maintenance=auth["state"],
-                            token_maintenance_message=auth["message"])
-                except (OSError, ValueError, TypeError, sqlite3.Error):
-                    _status(token_maintenance="maintenance_unavailable",
-                            token_maintenance_message=
-                            "Dhan renewal maintenance could not complete safely.")
-                next_token_check = time.monotonic() + 900
             if not _market_open():
                 _status(state="armed_waiting_for_nse_hours")
                 stop.wait(20)
