@@ -45,7 +45,8 @@ def _local_credentials_match(token: str) -> bool:
     if target.stat().st_mode & 0o077:
         # Existing local credentials must not be world/group readable.
         return False
-    return dotenv_values(target).get("DHAN_ACCESS_TOKEN") == token
+    return (os.access(target,os.W_OK) and os.access(target.parent,os.W_OK)
+            and dotenv_values(target,interpolate=False).get("DHAN_ACCESS_TOKEN")==token)
 
 
 def _valid_token(value: object) -> bool:
@@ -126,15 +127,15 @@ def maintain(opener=urlopen, *, now=None) -> dict:
     if not isinstance(remaining, int):
         return {"state": "expiry_unknown", "message":
                 "Dhan did not provide a usable expiry time; no renewal attempted."}
+    if not _local_credentials_match(token):
+        return {"state":"private_storage_needed","message":
+                "Re-save the current token through local Connections for automatic renewal.",**_expiry_details(verified)}
     if not _due(remaining,now):
         return {"state":"valid","message":"Dhan token valid; renewal not yet necessary.",**_expiry_details(verified)}
     if auto_option_depth._market_open(now) and remaining>IMMINENT_SECONDS:
         return {"state":"waiting_for_quiet_window","message":"Token is valid; preferring renewal outside regular market hours.",**_expiry_details(verified)}
     # No renewal unless the active token can be updated in a private,
     # explicitly saved .env. This avoids silently overwriting shell credentials.
-    if not _local_credentials_match(token):
-        return {"state": "private_storage_needed", "message":
-                "Re-save your token through local Connections for automatic renewal."}
     # Prevent overlapping rotations and manual token replacement.
     try:
         with credential_lock():
