@@ -56,3 +56,37 @@ class GlobalContextRepairTests(TestCase):
             with self.assertRaises(ValueError):
                 fred.backfill(date(2024,1,1),date(2024,2,1),confirmed=True,factors=("unknown",))
             self.assertEqual(fetch.call_count,1)
+
+
+    def test_first_rate_limit_stops_remaining_requests_and_persists_report(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import json
+        dates=["2024-01-02","2024-01-03"]
+        plans=[{"factor":"NASDAQ_CLOSE","from":"2024-01-02","to_exclusive":"2024-01-04","before":0.},
+               {"factor":"US10Y","from":"2024-01-02","to_exclusive":"2024-01-04","before":0.}]
+        scan={"total":{k:{"fraction":0.} for k in r.feeds.FRED_SERIES}}
+        limited={"state":"provider_rate_limited","factors":{"NASDAQ_CLOSE":{"state":"unavailable",
+                 "reason":"Provider HTTP 429"}}}
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/"data").mkdir()
+            with patch.object(r.service,"DATA",root/"data"), \
+                 patch.object(r,"load_dotenv"), \
+                 patch.dict("os.environ",{"FRED_API_KEY":"fixture-key"}), \
+                 patch.object(r.fg,"read_json",return_value=({}, "fixture-hash")), \
+                 patch.object(r.v5,"development_scope",return_value=(dates,[],["2024-01-04"])), \
+                 patch.object(r,"scan",return_value=scan), \
+                 patch.object(r,"repair_plan",return_value=plans), \
+                 patch.object(fred.alpha_retraining,"safe_window",return_value=True), \
+                 patch.object(fred,"backfill",return_value=limited) as backfill:
+                with self.assertRaises(ValueError):
+                    r.run(root,root/"manifest.json",repair=True,confirmed=False,max_windows=18,
+                          include_sp500=False,progress=lambda _:None)
+                backfill.assert_not_called()
+                result=r.run(root,root/"manifest.json",repair=True,confirmed=True,max_windows=18,
+                             include_sp500=False,progress=lambda _:None)
+                self.assertEqual(backfill.call_count,1)
+                self.assertEqual(result["state"],"paused_provider_rate_limit")
+                stored=json.loads(next((root/"results").glob("*.json")).read_text())
+                self.assertEqual(stored["state"],"paused_provider_rate_limit")
+                self.assertEqual(len(stored["attempts"]),1)
