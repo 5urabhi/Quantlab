@@ -254,6 +254,31 @@ def status() -> dict:
                 for row in selected[slot*50:(slot+1)*50]),
         } for slot in range((len(selected)+49)//50)]
         state["contract_receipts"] = receipts
+        # Actual saved evidence is separate from the requested cadence.
+        # A fast-lane label never implies the provider supplied a fresh book.
+        from . import wide_option_depth as wide_policy
+        fast = [r for r in selected if r.get("execution_fast_depth")]
+        def fresh_saved(r):
+            info = state["latest"].get(r["identity"], {})
+            try:
+                age = (now-datetime.fromisoformat(info["received_utc"])).total_seconds()
+            except (KeyError, TypeError, ValueError):
+                return False
+            return (market_open and state.get("connected", False)
+                    and 0 <= age <= 5
+                    and info.get("requested_sample_seconds") == wide_policy.EXECUTION_FAST_SECONDS
+                    and info.get("execution_fast_depth") is True)
+        state["execution_sampling"] = {
+            "target_premium_inr": cfg["target_premium"],
+            "research_capital_inr": wide_policy.EXECUTION_RESEARCH_CAPITAL,
+            "maximum_additional_fast_contracts": 2*wide_policy.EXECUTION_FAST_PER_SIDE,
+            "selected": len(fast),
+            "saved_within_5s": sum(fresh_saved(r) for r in fast),
+            "requested_sample_seconds": wide_policy.EXECUTION_FAST_SECONDS,
+            "one_second_contracts": sum(wide_policy._sample_interval(r, cfg["sample_seconds"]) == 1 for r in selected),
+            "roles": {r["identity"]: list(r.get("execution_fast_roles", [])) for r in fast},
+            "guaranteed_fill_or_cadence": False,
+        }
         state["active_contracts_with_no_valid_pairs_60s"] = sum(
             receipt["pair_age_seconds"] is None
             or receipt["pair_age_seconds"] > 60

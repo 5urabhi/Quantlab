@@ -82,6 +82,55 @@ class WideDepthContractsTests(TestCase):
         wide._assign_scalp_sampling(selected,auto.DEFAULTS)
         self.assertFalse(any(x["scalp_fast_depth"] for x in selected))
 
+    def test_execution_fast_lane_reserves_near_premium_and_hedge_without_new_subscriptions(self):
+        source=chain_fixture(spot=63000.)
+        for q in source["contracts"]:
+            k=q["strike"]
+            # Directional preferred premiums at ATM; same-side farther OTM
+            # legs are cheaper and valid debit-vertical hedge candidates.
+            sign=1 if q["option_type"]=="CE" else -1
+            ask=max(50.,300.-sign*(k-63000.)*.5)
+            q.update(ask=ask,bid=ask-1,volume=100)
+        selected=wide.select_full_chain_rotation(source,auto.DEFAULTS)
+        ids=[r["identity"] for r in selected]
+        wide._assign_scalp_sampling(selected,auto.DEFAULTS)
+        legacy={r["identity"] for r in selected if r["scalp_fast_depth"]}
+        wide._assign_execution_sampling(selected,auto.DEFAULTS,source["underlying_spot"])
+        self.assertEqual([r["identity"] for r in selected],ids)
+        self.assertEqual({r["identity"] for r in selected if r["scalp_fast_depth"]},legacy)
+        self.assertLessEqual(sum(r["execution_fast_depth"] for r in selected),8)
+        self.assertLessEqual(sum(wide._sample_interval(r,30)==1 for r in selected),20)
+        for side,hedge in (("CE",63100.),("PE",62900.)):
+            rows=[r for r in selected if r["side"]==side and r["execution_fast_depth"]]
+            self.assertEqual(len(rows),4)
+            self.assertTrue(any(r["strike"]==63000 and "directional_anchor" in r["execution_fast_roles"] for r in rows))
+            self.assertTrue(any(r["strike"]==hedge and "debit_vertical_hedge" in r["execution_fast_roles"] for r in rows))
+            self.assertTrue(all(wide._sample_interval(r,30)==1 for r in rows))
+        # Invalid or unaffordable new chain quotes cannot keep a fast flag.
+        for r in selected:r["ask"]=0.
+        wide._assign_execution_sampling(selected,auto.DEFAULTS,63000.)
+        self.assertFalse(any(r["execution_fast_depth"] for r in selected))
+        self.assertEqual([r["identity"] for r in selected],ids)
+
+    def test_execution_fast_status_requires_recent_saved_fast_book(self):
+        now=datetime(2026,11,20,5,30,tzinfo=timezone.utc)
+        selected=wide.select_full_chain_rotation(chain_fixture(above=5,below=5),auto.DEFAULTS)
+        wide._assign_execution_sampling(selected,auto.DEFAULTS,63031.)
+        fast=[r for r in selected if r["execution_fast_depth"]]
+        self.assertGreaterEqual(len(fast),2)
+        state={"connected":True,"contracts":selected,"received_pairs":0,"latest":{
+            fast[0]["identity"]:{"received_utc":(now-timedelta(seconds=1)).isoformat(),
+                "requested_sample_seconds":1,"execution_fast_depth":True},
+            fast[1]["identity"]:{"received_utc":(now-timedelta(seconds=7)).isoformat(),
+                "requested_sample_seconds":1,"execution_fast_depth":True}}}
+        with patch.object(auto,"STATE",state),patch.object(auto,"_now",return_value=now),\
+             patch.object(auto,"_market_open",return_value=True),\
+             patch.object(auto,"_config",return_value={**auto.DEFAULTS,"enabled":True}):
+            report=auto.status()["execution_sampling"]
+        self.assertEqual(report["selected"],len(fast))
+        self.assertEqual(report["saved_within_5s"],1)
+        self.assertFalse(report["guaranteed_fill_or_cadence"])
+
     def test_verified_only_missing_side_never_substituted(self):
         source = chain_fixture(above=46, below=33)
         # Remove a CE from one distant below-ATM strike.
