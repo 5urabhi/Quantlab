@@ -239,6 +239,16 @@ def _due(cfg,state,now):
             return False
         if state.get("target")!=_target(now):
             return True
+        # Recheck a legacy bank report once after a policy upgrade, even if
+        # the previous checked pass scheduled its next run for tomorrow.
+        # Never bypass provider cooldown, or retry a blocked/paused pass early.
+        last=state.get("last_run") or {}
+        if state.get("coverage_config")==cfg and last.get("state")=="checked":
+            sources={**state.get("coverage_sources",{}),**last.get("sources",{})}
+            for lane in ("constituents","bank_panel"):
+                if cfg.get(lane) and any(v.get("session_policy")!=sessions.BANK_POLICY
+                                         for v in sources.get(lane,{}).get("members",{}).values()):
+                    return True
         return not due or datetime.fromisoformat(due)<=now
     except (ValueError,TypeError):
         return True
