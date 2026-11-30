@@ -124,3 +124,42 @@ class LearningDiagnosticNetworkTests(TestCase):
         self.assertTrue(np.isfinite(result["15"]["mean_difference"]))
         with self.assertRaises(ValueError):
             diag.paired_objectives(data,p,{"15":(q["15"][0][::-1],q["15"][1])})
+
+
+    def _check_gradient_probe(self,device):
+        import torch
+        from workstation_api.market_dynamics_v5 import MarketDynamicsV5
+        torch.set_num_threads(1)
+        data=LearningDiagnosticDataTests.example_data()
+        rows=np.arange(64)
+        prepared=diag.custom.prepare_inputs(data,rows)
+        cfg=diag.config_from(prepared,(15,),16)
+        model=MarketDynamicsV5(**cfg).to(device)
+        model.train()
+        model.temporal.eval()  # Mixed caller modes must be preserved.
+        modes=[module.training for module in model.modules()]
+        backend=torch.backends.cudnn.enabled
+        with torch.no_grad():
+            result=diag.gradient_conflict(torch,model,prepared,data,rows,device)
+        self.assertEqual([module.training for module in model.modules()],modes)
+        self.assertEqual(torch.backends.cudnn.enabled,backend)
+        self.assertGreater(result["shared_gradient_norms"]["sign"],0.)
+        self.assertTrue(all(np.isfinite(x) for x in result["shared_gradient_norms"].values()))
+        self.assertTrue(all(x is None or np.isfinite(x) for x in result["cosine_with_direction"].values()))
+        self.assertTrue(all(p.grad is None for p in model.parameters()))
+        # Actual training must still support the original backend afterwards.
+        model.train()
+        out=model(*diag.tensor_inputs(torch,prepared,rows,device))
+        out["sign"].square().mean().backward()
+        self.assertTrue(any(p.grad is not None for p in model.temporal.parameters()))
+
+    def test_gradient_probe_restores_cpu_modes_and_backend(self):
+        import torch
+        self._check_gradient_probe(torch.device("cpu"))
+
+    def test_gradient_probe_cuda_cudnn_then_normal_training(self):
+        import torch
+        if not torch.cuda.is_available() or not torch.backends.cudnn.is_available():
+            self.skipTest("Requires CUDA and cuDNN")
+        with torch.backends.cudnn.flags(enabled=True):
+            self._check_gradient_probe(torch.device("cuda"))
