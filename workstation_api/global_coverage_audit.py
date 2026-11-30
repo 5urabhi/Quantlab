@@ -62,7 +62,9 @@ def audit_mode(db, start, stop, partitions, mode, progress=None):
     violations = []
     for name, dates in partitions.items():
         factors = {key: {clock: Counter() for clock in CLOCKS} for key in m.FACTORS}
-        groups = {clock: Counter() for clock in CLOCKS}
+        # Stable schema even when a chronological partition contains no dates.
+        groups = {clock: Counter({key: 0 for key in (*m.GLOBAL_GROUPS, "all_three")})
+                  for clock in CLOCKS}
         overnight = {symbol: Counter() for symbol in boats.SYMBOLS}
         overnight_slots = {symbol: [0, 0] for symbol in boats.SYMBOLS}
         daily = []
@@ -172,7 +174,7 @@ def compact(report):
                 k: sum(p["factor_coverage"][k]["09:10"]["available"] for p in parts.values())
                 for k in m.FACTORS},
             "all_three_groups_by_clock": {
-                clock: sum(p["economic_group_coverage"][clock]["all_three"] for p in parts.values())
+                clock: sum(p["economic_group_coverage"][clock].get("all_three", 0) for p in parts.values())
                 for clock in CLOCKS},
             "overnight_session_returns_at_0910": {
                 k: sum(p["overnight_coverage_0910"][k].get("session_return_bps", 0) for p in parts.values())

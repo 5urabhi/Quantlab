@@ -32,6 +32,18 @@ class GlobalCoverageAuditTests(TestCase):
         self.assertEqual(a.compact(result)["archive"]["overnight_session_returns_at_0910"]["SPY"],0)
         self.assertFalse(result["model_mutated"])
 
+    def test_empty_partition_keeps_zero_group_counts_and_undefined_coverage(self):
+        result=a.run(self.db,self.scope)
+        for mode in a.MODES:
+            part=result["modes"][mode]["partitions"]["validation"]
+            self.assertEqual(part["sessions"],0)
+            for clock in a.CLOCKS:
+                self.assertEqual(part["economic_group_coverage"][clock],
+                                 {key:0 for key in (*m.GLOBAL_GROUPS,"all_three")})
+                self.assertIsNone(part["factor_coverage"]["NASDAQ_CLOSE"][clock]["coverage_fraction"])
+            self.assertEqual(a.compact(result)[mode]["all_three_groups_by_clock"],
+                             {clock:0 for clock in a.CLOCKS})
+
     def test_future_information_is_flagged(self):
         cutoff=datetime.combine(self.d,time(9,10),g.IST)
         detail={"state":"available","event_utc":m._iso(cutoff),
