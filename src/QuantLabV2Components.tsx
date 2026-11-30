@@ -5,6 +5,7 @@ import {
   SlidersHorizontal,TrendingUp,X,AlertTriangle
 } from 'lucide-react'
 import './quantlab-v2.css'
+import DhanRenewalPanel from './DhanRenewalPanel'
 
 type Recorder={
   armed:boolean;state:string;connected:boolean;received_pairs:number
@@ -236,6 +237,7 @@ export function ConnectionsLandingV2({apiHealthy,tokenConfigured,onConfigure,
       <div><span>Trading permissions</span><strong>Orders disabled</strong>
         <small>Read-only market research</small></div>
     </div>
+    <DhanRenewalPanel variant="settings"/>
     <div className="v2-launch-grid">
       <LaunchCard title="Manage Dhan connection"
         subtitle="Inspect token validity or supply a new authorized market-data token."
