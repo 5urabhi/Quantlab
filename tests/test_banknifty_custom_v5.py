@@ -125,14 +125,28 @@ class CustomV5NetworkTests(TestCase):
         timing=t.rand(4,2)
         w=t.ones(4)
         a,components=joint_loss(o,y,target,obs,passage,valid,timing,w)
-        target[~obs]+=10000
-        y[~obs]=2
-        passage[~valid]=2
-        timing[~valid]+=10000
-        b,_=joint_loss(o,y,target,obs,passage,valid,timing,w)
+        # Cross-entropy saves its integer target for backward. Perturb
+        # independent copies rather than mutating the original saved tensors.
+        target2,y2,passage2,timing2=(x.clone() for x in (target,y,passage,timing))
+        target2[~obs]+=10000
+        y2[~obs]=2
+        passage2[~valid]=2
+        timing2[~valid]+=10000
+        b,components2=joint_loss(o,y2,target2,obs,passage2,valid,timing2,w)
         t.testing.assert_close(a,b)
         self.assertEqual(set(components),{"movement","sign","magnitude","passage","timing"})
-        a.backward()
+        for key in components:
+            t.testing.assert_close(components[key],components2[key])
+        # Compare the gradients as well as scalar loss: masked labels
+        # must have no influence on the optimizer update.
+        a.backward(retain_graph=True)
+        original={name:p.grad.detach().clone() for name,p in self.model.named_parameters() if p.grad is not None}
+        self.model.zero_grad(set_to_none=True)
+        b.backward()
+        self.assertEqual(set(original),{name for name,p in self.model.named_parameters() if p.grad is not None})
+        for name,p in self.model.named_parameters():
+            if name in original:
+                t.testing.assert_close(p.grad,original[name],rtol=1e-5,atol=1e-7)
         for name in ("bank","temporal","candle","router","movement","sign","magnitude","passage","timing"):
             gradients=[p.grad for p in getattr(self.model,name).parameters()]
             self.assertTrue(all(g is not None and t.isfinite(g).all() for g in gradients),name)
