@@ -33,6 +33,14 @@ SCALP_FAST_SECONDS = 1
 SCALP_FAST_PER_SIDE = 6
 SCALP_RESEARCH_CAPITAL = 17000.
 SCALP_RESEARCH_PREMIUM = 180.
+# Separate bounded collection lane for the Rs 100k / Rs 300 execution study.
+# At most eight additional one-second sample opportunities, never sockets.
+EXECUTION_FAST_PER_SIDE = 4
+EXECUTION_FAST_POOL = 12
+EXECUTION_FAST_SECONDS = 1
+EXECUTION_RESEARCH_CAPITAL = 100000.
+EXECUTION_RESEARCH_FEE = 30.
+EXECUTION_RESEARCH_SLIPPAGE = 1.0005
 # Keep the nearest 120 genuine contracts continuously subscribed. Rotate the
 # remaining 80 slots across EVERY OTHER verified contract of the active expiry.
 # No combination of sockets can observe all instruments continuously.
@@ -288,7 +296,85 @@ def _assign_scalp_sampling(selected, cfg, previous_fast=()):
     return selected
 
 
+def _assign_execution_sampling(selected, cfg, spot):
+    """Prioritize two near-premium anchors and nearby debit-spread hedge legs.
+
+    This is collection priority, not a trading recommendation or fill model.
+    Use only existing verified subscribed IDs; preserve the broad/core and
+    legacy scalp lanes. Each side has a strict four-ID additional cap.
+    """
+    from . import market_context
+    for item in selected:
+        item["execution_fast_depth"] = False
+        item["execution_fast_roles"] = []
+    if not isinstance(spot, (int, float)) or not math.isfinite(spot) or spot <= 0:
+        return selected
+    target = float(cfg.get("target_premium", 300.))
+    if not math.isfinite(target) or target <= 0:
+        return selected
+    # The replay selects among paired near-spot strikes. Do not invent a
+    # counterpart or prioritize a malformed duplicate term.
+    pairs = {}
+    for item in selected:
+        k = item.get("strike")
+        side = item.get("side")
+        if (not isinstance(k, (int, float)) or not math.isfinite(k)
+                or k <= 0 or abs(k / spot - 1) > market_context.OPTION_BAND
+                or side not in ("CE", "PE") or item.get("coverage_role") != "core"):
+            continue
+        key = (item["expiry"], float(k), item["lot_size"])
+        pairs.setdefault(key, {}).setdefault(side, []).append(item)
+    paired = [r[0] for sides in pairs.values() if set(sides) == {"CE", "PE"}
+              and all(len(rows) == 1 for rows in sides.values()) for r in sides.values()]
+    for side in ("CE", "PE"):
+        # Match the execution study's near-spot candidate pool before
+        # ranking premiums. The REST bid/ask is only a recording heuristic.
+        pool = sorted((r for r in paired if r["side"] == side),
+                      key=lambda r: (abs(r["strike"]-spot), r["identity"]))[:EXECUTION_FAST_POOL]
+        valid = []
+        for r in pool:
+            bid, ask, lot = r.get("bid"), r.get("ask"), r["lot_size"]
+            if (type(bid) not in (int, float) or type(ask) not in (int, float)
+                    or not math.isfinite(bid) or not math.isfinite(ask)
+                    or not 0 < bid <= ask or type(lot) is not int or lot <= 0
+                    or r.get("volume", 0) <= 0
+                    or ask*lot*EXECUTION_RESEARCH_SLIPPAGE + EXECUTION_RESEARCH_FEE > EXECUTION_RESEARCH_CAPITAL):
+                continue
+            valid.append(r)
+        def spread(r):
+            return (r["ask"]-r["bid"])/((r["ask"]+r["bid"])/2)
+        ranked = sorted(valid, key=lambda r: (abs(r["ask"]-target), spread(r),
+                                             abs(r["strike"]-spot), r["identity"]))
+        chosen = {}
+        def mark(r, role):
+            ident = r["identity"]
+            if ident not in chosen and len(chosen) >= EXECUTION_FAST_PER_SIDE:
+                return
+            chosen[ident] = r
+            if role not in r["execution_fast_roles"]:
+                r["execution_fast_roles"].append(role)
+            r["execution_fast_depth"] = True
+        for anchor in ranked[:2]:
+            mark(anchor, "directional_anchor")
+            hedges = [r for r in valid if r["expiry"] == anchor["expiry"]
+                      and r["lot_size"] == anchor["lot_size"]
+                      and (r["strike"] > anchor["strike"] if side == "CE"
+                           else r["strike"] < anchor["strike"])
+                      and r["bid"] < anchor["ask"]]
+            if hedges:
+                hedge = min(hedges, key=lambda r: (abs(r["strike"]-anchor["strike"]),
+                                                   spread(r), r["identity"]))
+                mark(hedge, "debit_vertical_hedge")
+        for r in ranked:
+            if len(chosen) >= EXECUTION_FAST_PER_SIDE:
+                break
+            mark(r, "backup_directional")
+    return selected
+
+
 def _sample_interval(candidate, broad_seconds):
+    if candidate.get("execution_fast_depth"):
+        return EXECUTION_FAST_SECONDS
     if candidate.get("scalp_fast_depth"):
         return SCALP_FAST_SECONDS
     return NEAR_ATM_FAST_SECONDS if candidate.get("priority_depth") else broad_seconds
@@ -586,7 +672,10 @@ def _select(cfg: dict, previous_ids=(), rotation_step: int = 0,
         selected = _retain_if_market_inside_core(chain, previous_contracts) or selected
     selected = _assign_scalp_sampling(selected, cfg,
         previous_fast=[c["identity"] for c in previous_contracts if c.get("scalp_fast_depth")])
+    selected = _assign_execution_sampling(selected, cfg, chain["underlying_spot"])
     coverage = _full_chain_coverage(chain, selected)
+    coverage["execution_fast_contracts"] = sum(bool(row.get("execution_fast_depth")) for row in selected)
+    coverage["one_second_contracts"] = sum(_sample_interval(row, cfg["sample_seconds"]) == 1 for row in selected)
     coverage["scalp_fast_contracts"] = sum(bool(row.get("scalp_fast_depth")) for row in selected)
     diagnostic = _coverage_diagnostics(chain, selected)
     counts = {"above": 0, "below": 0, "atm": 0}
@@ -760,6 +849,9 @@ def run(stop: Event) -> None:
                     last_seen = time.monotonic()
                     feature = auto._features(book, candidate, cfg["lots"])
                     feature["requested_sample_seconds"] = candidate["requested_sample_seconds"]
+                    feature["execution_fast_depth"] = bool(candidate.get("execution_fast_depth"))
+                    feature["execution_fast_roles"] = list(candidate.get("execution_fast_roles", []))
+                    feature["scalp_fast_depth"] = bool(candidate.get("scalp_fast_depth"))
                     if auto._store_book(session_id, book, feature):
                         daily_saved += 1
                         with auto.LOCK:
