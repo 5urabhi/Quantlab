@@ -31,6 +31,7 @@ FO_FIELDS={"TradDt","Sgmt","Src","FinInstrmTp","FinInstrmId","TckrSymb","XpryDt"
 ACTION_FIELDS={"SYMBOL","SERIES","PURPOSE","EX-DATE"}
 URL_FO="https://www.nseindia.com/all-reports-derivatives"
 URL_ACTION="https://www.nseindia.com/companies-listing/corporate-filings-actions"
+URL_INDEX="https://www.niftyindices.com/reports/historical-data"
 
 def folder():
     p=service.DATA/"nse"/"banknifty_aux_reference"
@@ -143,11 +144,41 @@ def parse_actions(raw):
             "unresolved_rows":unresolved,"event_completeness_certified":False,
             "price_adjustment_authorized":False,"historical_announcement_times_verified":False}
 
+def parse_index_daily(raw):
+    """Original historical daily NIFTY Bank OHLC; not a minute-session calendar."""
+    r,headers=_reader(raw,uppercase=True)
+    if not {"INDEX NAME","DATE","OPEN","HIGH","LOW","CLOSE"}.issubset(headers):
+        raise ValueError("Expected named Nifty Bank historical Index Name, Date, Open, High, Low, Close export")
+    rows={}
+    for i,row in enumerate(r,1):
+        if i>10000 or None in row or any(row.get(k) is None for k in ("INDEX NAME","DATE","OPEN","HIGH","LOW","CLOSE")):
+            raise ValueError("Malformed or oversized daily index export")
+        if row["INDEX NAME"].strip().casefold()!="nifty bank":
+            raise ValueError("Export only the exact NIFTY Bank price index")
+        stamp=row["DATE"].strip()
+        day=(_date(stamp) if re.fullmatch(r"\d{4}-\d{2}-\d{2}",stamp)
+             else datetime.strptime(stamp,"%d-%b-%Y").date()).isoformat()
+        if day in rows:raise ValueError("Duplicate historical index date")
+        values={k.lower():_number(row[k].strip().replace(",",""),required=True) for k in ("OPEN","HIGH","LOW","CLOSE")}
+        if min(values.values())<=0 or values["low"]>min(values["open"],values["close"]) or values["high"]<max(values["open"],values["close"],values["low"]):
+            raise ValueError("Invalid daily index OHLC")
+        rows[day]=values
+    if not rows:raise ValueError("Empty historical index export")
+    return {"rows":rows,"index":"NIFTY BANK","calendar_certified":False,
+            "daily_observation_does_not_certify_session_length":True}
+
+
 def _normalize(kind,name,raw,observed):
     if not 0<len(raw)<=MAX_RAW:raise ValueError("Original exchange file outside size bounds")
     if kind=="fo":
         v=parse_fo(raw,name)
         if _date(v["session"])>=cash.completed_stop(observed):raise ValueError("Incomplete session")
+        return v
+    if kind=="index_daily":
+        if not name.lower().endswith(".csv"):raise ValueError("Require original historical index CSV")
+        v=parse_index_daily(raw)
+        if any(_date(day)>=cash.completed_stop(observed) for day in v["rows"]):
+            raise ValueError("Daily index report contains an incomplete or future date")
         return v
     if kind=="actions":
         if not name.lower().endswith(".csv"):raise ValueError("Require original corporate action CSV export")
@@ -187,7 +218,7 @@ def import_file(path,kind,*,confirmed=False,now=None):
     if len(list(root.glob("*.json")))>=MAX_FILES:raise ValueError("Auxiliary archive bound exceeded")
     item={"version":VERSION,"kind":kind,"original_filename":p.name,"original_sha256":sha,
           "first_observed_utc":now.astimezone(timezone.utc).isoformat(),"reviewed_authorized":True,
-          "source_url":URL_FO if kind=="fo" else URL_ACTION,"normalized":data,
+          "source_url":{"fo":URL_FO,"actions":URL_ACTION,"index_daily":URL_INDEX}[kind],"normalized":data,
           "independent_authenticity_certified":False}
     envelope={**item,"receipt_sha256":w.digest(w.canonical(item)),"original_b64":base64.b64encode(raw).decode("ascii")}
     tmp=root/("."+uuid.uuid4().hex+".tmp")
@@ -203,6 +234,7 @@ def import_file(path,kind,*,confirmed=False,now=None):
 def inventory(*,now=None):
     now=now or datetime.now(timezone.utc);root=folder()
     groups=defaultdict(list);actions=set();rejected={};unresolved=0;action_receipts=0
+    index_receipts=0;index_versions=defaultdict(list)
     paths=sorted(root.glob("*.json")) if root.is_dir() else []
     if len(paths)>MAX_FILES:raise ValueError("Auxiliary archive scan bound exceeded")
     for p in paths:
@@ -214,12 +246,22 @@ def inventory(*,now=None):
                      "normalized_sha256":w.digest(w.canonical(v)),
                      "reported_lot_quantities":sorted({x["reported_lot_quantity"] for x in v["rows"].values() if x["reported_lot_quantity"] is not None}),
                      "actual_expiry_rows":sum(x["actual_expiry"] is not None for x in v["rows"].values())})
+            elif row["kind"]=="index_daily":
+                index_receipts+=1
+                for day,values in v["rows"].items():
+                    index_versions[day].append({"ohlc":values,"receipt_sha256":row["receipt_sha256"]})
             else:
                 action_receipts+=1;unresolved+=len(v["unresolved_rows"])
                 actions.update((x["symbol"],x["ex_date"],x["purpose"]) for x in v["rows"])
         except (ValueError,OSError,TypeError,KeyError,AttributeError,OverflowError) as exc:
             rejected[p.name]=str(exc)[:160]
-    return {"fo_sessions":len(groups),"fo_versions":sum(map(len,groups.values())),
+    index_conflicts=[day for day,versions in index_versions.items()
+                     if len({w.canonical(v["ohlc"]) for v in versions})>1]
+    return {"daily_index_receipts":index_receipts,
+            "daily_index_observed_dates":sorted(set(index_versions)-set(index_conflicts)),
+            "daily_index_conflicting_dates":sorted(index_conflicts),
+            "daily_index_versions":dict(sorted(index_versions.items())),
+            "fo_sessions":len(groups),"fo_versions":sum(map(len,groups.values())),
             "fo_reference_by_session":dict(sorted(groups.items())),
             "fo_sessions_with_version_differences":[k for k,v in groups.items() if len({x["normalized_sha256"] for x in v})>1],
             "action_receipts":action_receipts,"distinct_bank_action_rows":len(actions),

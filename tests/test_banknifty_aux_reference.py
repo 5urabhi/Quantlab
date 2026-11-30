@@ -56,6 +56,19 @@ class AuxiliaryReferenceTests(TestCase):
         self.assertFalse(v["price_adjustment_authorized"])
         self.assertEqual(len(v["unresolved_rows"]),1)
         self.assertEqual(a.inventory(now=NOW)["distinct_bank_action_rows"],1)
+    def test_daily_index_positive_activity_not_full_grid(self):
+        path=self.root/"bank.csv"
+        path.write_text("Index Name,Date,Open,High,Low,Close\nNIFTY BANK,27-Nov-2026,100,105,98,101\n")
+        v=a.import_file(path,"index_daily",confirmed=True,now=NOW)
+        self.assertFalse(v["normalized"]["calendar_certified"])
+        self.assertEqual(a.inventory(now=NOW)["daily_index_observed_dates"],[DAY])
+        path.write_text(path.read_text().replace(",101\n",",102\n"))
+        a.import_file(path,"index_daily",confirmed=True,now=NOW)
+        r=a.inventory(now=NOW)
+        self.assertEqual(r["daily_index_conflicting_dates"],[DAY])
+        self.assertFalse(r["daily_index_observed_dates"])
+        with self.assertRaises(ValueError):a.parse_index_daily(path.read_bytes().replace(b"NIFTY BANK",b"NIFTY 50"))
+
     def test_calendar_schedules_not_realized_certification(self):
         r=c.review_saved_calendar({"from_inclusive":"2026-01-01","to_exclusive":"2026-12-01",
              "calendar":{"regular_expected_dates":["2026-01-15"],"unclassified_weekdays":["2026-01-26","2026-01-27"],
