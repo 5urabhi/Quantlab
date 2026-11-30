@@ -136,3 +136,45 @@ class CustomV5NetworkTests(TestCase):
         for name in ("bank","temporal","candle","router","movement","sign","magnitude","passage","timing"):
             gradients=[p.grad for p in getattr(self.model,name).parameters()]
             self.assertTrue(all(g is not None and t.isfinite(g).all() for g in gradients),name)
+
+    def test_small_end_to_end_train_and_assess(self):
+        from unittest.mock import patch
+        rng=np.random.default_rng(42)
+        dates=[str(date(2024,1,1)+timedelta(days=i)) for i in range(140)]
+        splits=v.partitions((dates[:100],dates[100:120],dates[120:]))
+        days=np.repeat(dates[:120],3)
+        n=len(days)
+        y=np.tile([0,1,2],120).reshape(n,1)
+        raw=rng.normal(0,.01,(n,15,4)).astype(np.float32)
+        bank=rng.normal(0,.1,(n,2,11)).astype(np.float32)
+        bank[:,:,8:]=1
+        agg=rng.normal(0,.1,(n,6)).astype(np.float32)
+        ret=np.where(y==2,10,np.where(y==0,-10,0)).astype(np.float32)
+        targets=np.stack((ret,np.maximum(ret,0)+2,np.maximum(-ret,0)+2),axis=-1)
+        data={"days":days,"minutes":np.tile([14,19,24],120),"horizons":(5,),
+              "classes_by_horizon":y,"targets":targets,
+              "observed_by_horizon":np.ones((n,1),bool),
+              "passage":y.copy(),"passage_valid":np.ones((n,1),bool),
+              "timing":np.full((n,1),.5,np.float32),
+              "bank_identities_frozen_before_first_fold":["x","y"],
+              "blocks":{"A":np.column_stack((raw.reshape(n,60),np.full(n,.1))).astype(np.float32),
+                        "B":rng.normal(0,.1,(n,2)).astype(np.float32),
+                        "C":np.column_stack((bank.reshape(n,22),agg)),
+                        "E":rng.normal(0,.1,(n,2)).astype(np.float32),
+                        "F":rng.normal(0,.1,(n,2)).astype(np.float32)},
+              "names":{"B":["return_5m_pct","other"],
+                       "C":[f"bank_{i}" for i in range(22)]+["active_members","scheduled_members","observed_fraction","equal_weight_move_5m","dispersion","up_fraction"]},
+              "support":{g:np.ones(n,bool) for g in ("C","E","F")}}
+        ck,log,best,tr,cal,score,cp,sp,device=v.train_network(
+            data,splits,epochs=1,batch=64,width=64,threads=1,device_name="cpu",progress=lambda _:None)
+        self.assertEqual(best,1)
+        self.assertEqual(device,"cpu")
+        self.assertEqual(len(log),1)
+        self.assertTrue(ck["model"])
+        self.assertEqual(sp["movement"].shape,(60,1))
+        with patch.object(v,"find_spec",return_value=None):
+            results,params=v.assess(data,tr,cal,score,cp,sp,1,lambda _:None)
+        self.assertEqual(results["5"]["rows"],60)
+        self.assertEqual(results["5"]["passage"]["rows"],60)
+        self.assertEqual(set(params["5"]),{"movement","sign"})
+        self.assertEqual(results["5"]["lightgbm_reference"]["state"],"optional_dependency_unavailable")
