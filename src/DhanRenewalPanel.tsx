@@ -42,7 +42,7 @@ export default function DhanRenewalPanel({variant='cockpit'}:{variant?:'cockpit'
     catch{setError('Could not save renewal consent. Check the local API and retry.')}
     finally{setBusy(false)}
   }
-  return <div className={variant==='settings'?'ql-dhan-renewal':variant==='data'?'mdw-connect-form':'tc-token-form'} aria-label="Automatic Dhan token renewal">
+  return <section className={variant==='settings'?'ql-dhan-renewal':variant==='data'?'mdw-connect-form':'tc-token-form'} aria-label="Automatic Dhan token renewal">
     <strong><ShieldCheck size={15}/> Automatic token renewal</strong>
     <p className={variant==='settings'?undefined:variant==='data'?'mdw-footnote':'tc-muted'}>Enable once to renew an active Dhan Web token before it expires. The replacement stays in your private local configuration. No PIN or TOTP secret is stored.</p>
     <p role="status">{state?(state.enabled?'Enabled':'Disabled')+' · '+(state.worker_running?'Worker running':'Worker offline'):'Checking local service…'}</p>
@@ -58,5 +58,5 @@ export default function DhanRenewalPanel({variant='cockpit'}:{variant?:'cockpit'
       {busy?'Saving…':state?.enabled?'Disable automatic renewal':'Enable automatic renewal'}
     </button>
     <small>Keep QuantLab running and the computer awake. If the token expires while offline or Dhan refuses renewal, reconnect once with a fresh Dhan Web token.</small>
-  </div>
+  </section>
 }
