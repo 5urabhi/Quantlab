@@ -46,14 +46,14 @@ def _first_on_db(db,identity,eligible,end,now):
     return {**item,"digest":raw[2]},None
 
 
-def _execute(row,action,units,participation_pct,slippage_bps,profile,fee_floor_per_side=0.):
+def _execute(row,action,units,participation_pct,slippage_bps,profile,fee_floor_per_side=0.,*,fixed_fee_per_side=None):
     result=paper.marketable_walk(row["book"],action,units,row["lot_size"],
          1e9 if action=="BUY" else 0.,participation_pct/100,slippage_bps)
     levels=row["book"]["ask" if action=="BUY" else "bid"]
     observed_turnover=sum(q*float(levels[i]["price"]) for i,q in result["allocations"])
     cost=paper._fees(action,result["turnover"],profile)
     if result["turnover"]>0:
-        cost=max(cost,fee_floor_per_side)
+        cost=fees._money(fixed_fee_per_side) if fixed_fee_per_side is not None else max(cost,fee_floor_per_side)
     return {"identity":row["identity"],"option_type":row["option_type"],"strike":row["strike"],
        "expiry":row["expiry"],"action":action,"lot_size":row["lot_size"],
        "received_utc":row["received_utc"],"book_pair_sha256":row["digest"],
@@ -81,7 +81,8 @@ def _entry_risk(strategy,entry,actions,entries,units):
 def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes=5,
            latency_ms=1000,window_seconds=60,max_skew_seconds=2.,
            participation_pct=25.,slippage_bps=5.,broker_profile="zerodha",
-           now=None,exit_decision=None,fee_floor_per_side=0.,hold_seconds=None,first_book=None):
+           now=None,exit_decision=None,fee_floor_per_side=0.,hold_seconds=None,first_book=None,
+           fixed_fee_per_side=None,liquidate_by=None):
     now=now or paper._now()
     lookup=first_book or _first
     if hold_seconds is not None:
@@ -101,17 +102,29 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
                          (slippage_bps,0,500,"slippage")):
         paper._check(v,lo,hi,label)
     paper._check(fee_floor_per_side,0,1000,"minimum fee per executed side")
+    if fixed_fee_per_side is not None:
+        paper._check(fixed_fee_per_side,0,1000,"fixed total fee per executed leg side")
+        if fee_floor_per_side:
+            raise ValueError("Choose a fixed fee or a broker fee floor, not both")
     decision=ao.timestamp(decision_utc)
     if decision>now or not paper._regular(decision):
         raise ValueError("Choose an observed historical regular-session decision time with timezone")
     ready=decision+timedelta(microseconds=max(1,round(latency_ms*1000)))
     close=datetime.combine(decision.astimezone(paper.IST).date(),time(15,30),paper.IST).astimezone(timezone.utc)
+    if liquidate_by is not None:
+        if (not isinstance(liquidate_by,datetime) or liquidate_by.tzinfo is None or
+            not decision<liquidate_by<=close or liquidate_by.astimezone(paper.IST).date()!=decision.astimezone(paper.IST).date()):
+            raise ValueError("Liquidation deadline must follow the decision in the same regular session")
+        close=liquidate_by.astimezone(timezone.utc)
     end=min(ready+timedelta(seconds=window_seconds),close-timedelta(microseconds=1))
     if exit_decision is not None:
         end=min(end,exit_decision-timedelta(microseconds=1))
     result={"strategy":strategy,"decision_utc":paper._iso(decision),"ready_utc":paper._iso(ready),
         "state":"entry_unobservable","entries":[],"exits":[],"missing":[],"net_pnl_inr":None,
         "entry_complete":False,"exit_complete":False,"entry_risk_proxy":None,
+        "fee_model":"fixed_total_per_executed_leg_side" if fixed_fee_per_side is not None else "broker_schedule_with_optional_floor",
+        "fixed_fee_per_side":fixed_fee_per_side,
+        "liquidation_deadline_utc":paper._iso(close),
         "broker_margin_verified":False,"broker_orders_enabled":False,
         "warning":"Conditional quote-depth replay, not actual orders. Multi-leg results require all "
           "displayed legs within the specified receipt skew; legging risk, actual passive queue fills, "
@@ -138,7 +151,8 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
     skew=(max(stamps)-min(stamps)).total_seconds()
     result["entry_skew_seconds"]=skew
     result["entry_received_utc"]=paper._iso(max(stamps))
-    result["entries"]=[_execute(row,action,units,participation_pct,slippage_bps,broker_profile,fee_floor_per_side)
+    result["entries"]=[_execute(row,action,units,participation_pct,slippage_bps,broker_profile,fee_floor_per_side,
+                                 fixed_fee_per_side=fixed_fee_per_side)
                        for row,action in zip(entry,actions)]
     if skew>max_skew_seconds:
         result["state"]="entry_leg_skew_exceeded"
@@ -183,7 +197,8 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
     result["exit_skew_seconds"]=(max(exit_stamps)-min(exit_stamps)).total_seconds()
     result["exit_received_utc"]=paper._iso(max(exit_stamps))
     result["exits"]=[_execute(row,"SELL" if a=="BUY" else "BUY",units,
-                               participation_pct,slippage_bps,broker_profile,fee_floor_per_side) for row,a in zip(exit_rows,actions)]
+                               participation_pct,slippage_bps,broker_profile,fee_floor_per_side,
+                               fixed_fee_per_side=fixed_fee_per_side) for row,a in zip(exit_rows,actions)]
     if result["exit_skew_seconds"]>max_skew_seconds:
         result["state"]="exit_leg_skew_exceeded"
         return result

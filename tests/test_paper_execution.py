@@ -150,6 +150,23 @@ class PaperExecutionTests(TestCase):
         self.assertAlmostEqual(x["net_pnl_inr"],300-x["total_fees_inr"],places=2)
         self.assertFalse(x["broker_margin_verified"])
 
+    def test_opt_in_fixed_fee_and_liquidation_cutoff(self):
+        self.save(NOW+timedelta(seconds=2),bid=99,ask=100)
+        self.save(NOW+timedelta(seconds=64),bid=110,ask=111)
+        args=dict(strategy="LONG_OPTION",identities=[CE],decision_utc=paper._iso(NOW),
+                  hold_minutes=1,window_seconds=10,participation_pct=100,slippage_bps=0,
+                  fixed_fee_per_side=30.,now=NOW+timedelta(minutes=3))
+        x=replay.replay(**args,liquidate_by=NOW+timedelta(seconds=70))
+        self.assertTrue(x["exit_complete"])
+        self.assertEqual(x["total_fees_inr"],60.)
+        self.assertEqual(x["net_pnl_inr"],240.)
+        self.assertEqual(x["fee_model"],"fixed_total_per_executed_leg_side")
+        y=replay.replay(**args,liquidate_by=NOW+timedelta(seconds=63))
+        self.assertFalse(y["exit_complete"])
+        self.assertIsNone(y["net_pnl_inr"])
+        with self.assertRaises(ValueError):
+            replay.replay(**args,fee_floor_per_side=30.)
+
     def test_subminute_replay_does_not_select_best_later_exit(self):
         self.save(NOW+timedelta(seconds=2),bid=99,ask=100)
         self.save(NOW+timedelta(seconds=8),bid=110,ask=111)
