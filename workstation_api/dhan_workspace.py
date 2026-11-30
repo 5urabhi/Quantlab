@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from index_research.dhan_data import Instrument, date_windows, download_candles
+from .india_market_clock import india_today
 from . import index_spot, pit_index, service, dhan_checkpoint
 
 KEY = re.compile(r"^(NSE_EQ|BSE_EQ):([0-9]{1,12})$")
@@ -384,7 +385,7 @@ def create_batch(selection: str, ids: list[str], tickers: list[str],
                  acknowledged_bulk: bool, acknowledged_gaps: bool = False,
                  include_index_spot: bool = True) -> dict:
     start, stop = date.fromisoformat(from_date), date.fromisoformat(to_date)
-    if not start < stop <= date.today() + timedelta(days=1):
+    if not start < stop <= india_today() + timedelta(days=1):
         raise ValueError("Select a valid historical date range (end exclusive)")
     if (stop - start).days > 365 * 30:
         raise ValueError("Download range cannot exceed 30 years")
@@ -410,7 +411,7 @@ def create_batch(selection: str, ids: list[str], tickers: list[str],
         # Dhan permits 90 calendar days per intraday API request, not a
         # maximum of 100 instruments per batch. Larger user-acknowledged
         # batches are processed sequentially and saved per date window.
-        if start < date.today() - timedelta(days=365 * 5 + 2):
+        if start < india_today() - timedelta(days=365 * 5 + 2):
             raise ValueError("Dhan provides intraday candles for the latest five years; select a newer start date")
     batch_id = "batch_" + uuid.uuid4().hex[:16]
     folder = _batches() / batch_id
