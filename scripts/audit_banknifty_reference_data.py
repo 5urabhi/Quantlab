@@ -55,13 +55,15 @@ def main():
     p.add_argument("--fo-directory",type=Path)
     p.add_argument("--action-csv",type=Path,action="append",default=[])
     p.add_argument("--index-csv",type=Path,action="append",default=[],help="Original named NIFTY Bank historical OHLC export")
+    p.add_argument("--index-directory",type=Path,help="Batch intake all original annual index CSVs in dedicated directory")
+    p.add_argument("--action-directory",type=Path,help="Batch intake all original annual corporate-action CSVs in dedicated directory")
     p.add_argument("--fo-manifest",type=Path,help="Write exact missing observed-session FO archive candidates; no requests")
     p.add_argument("--confirm-reviewed",action="store_true")
     p.add_argument("--global-inventory",action="store_true",help="Optional read-only SQL inventory")
     a=p.parse_args()
     root=a.shared_root.resolve();service.DATA=root/"data"
     if not service.DATA.is_dir():p.error("Original shared data directory unavailable")
-    if (a.fo_directory or a.action_csv or a.index_csv) and not a.confirm_reviewed:p.error("Imports require --confirm-reviewed")
+    if (a.fo_directory or a.action_csv or a.index_csv or a.index_directory or a.action_directory) and not a.confirm_reviewed:p.error("Imports require --confirm-reviewed")
     if a.fo_manifest and (not a.underlying_report or a.fo_manifest.exists() or a.fo_manifest.is_symlink()):
         p.error("Choose a new FO manifest path and supply an underlying audit")
     imports=[];errors={}
@@ -73,6 +75,16 @@ def main():
                 imports.append((path,"fo"))
     imports.extend((path,"actions") for path in a.action_csv)
     imports.extend((path,"index_daily") for path in a.index_csv)
+    for directory,kind in ((a.index_directory,"index_daily"),(a.action_directory,"actions")):
+        if directory is None:continue
+        directory=directory.expanduser().absolute()
+        if directory.is_symlink() or directory.parent.is_symlink() or not directory.is_dir():
+            p.error("Choose dedicated original CSV source directory")
+        for i,path in enumerate(sorted(directory.iterdir()),1):
+            if i>1000:p.error("Use a bounded dedicated original CSV directory")
+            if path.suffix.lower()==".csv":
+                imports.append((path,kind))
+    imports=list(dict.fromkeys(imports))
     if len(imports)>366:p.error("Process no more than 366 original reference files per command")
     saved=[]
     for path,kind in imports:
