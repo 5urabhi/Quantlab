@@ -130,6 +130,30 @@ def availability(data,prepared,rows):
     return result
 
 
+def direction_strata(data,rows,k,p,fit_rows):
+    """Fixed clock bands and range thresholds estimated from fit data only."""
+    y=(data["classes_by_horizon"][rows,k]==2).astype(int)
+    days=data["days"][rows];minutes=data["minutes"][rows]
+    raw=data["blocks"]["B"]
+    col=data["names"]["B"].index("vol_15m_pct")
+    vol=raw[:,col]
+    fit=vol[fit_rows][np.isfinite(vol[fit_rows])]
+    strata={"opening_30m":minutes<30,"morning_30_120m":(minutes>=30)&(minutes<120),
+            "midday_120_300m":(minutes>=120)&(minutes<300),"late_300m_plus":minutes>=300,
+            "bank_context_supported":data["support"]["C"][rows],
+            "bank_context_unsupported":~data["support"]["C"][rows]}
+    if len(fit)>=20:
+        lo,hi=np.quantile(fit,[.25,.75])
+        strata.update(low_observed_volatility=vol[rows]<=lo,high_observed_volatility=vol[rows]>=hi)
+    result={}
+    for name,mask in strata.items():
+        if mask.sum()<30 or len(np.unique(days[mask]))<10:
+            result[name]={"state":"insufficient_support","rows":int(mask.sum())}
+        else:
+            result[name]=direction_metrics(p[mask],y[mask],days[mask])
+    return result
+
+
 def audit_existing(torch,model,data,prepared,ck,report,split,device,batch,progress):
     out={"feature_coverage_by_year":{},"partitions":{},
          "frozen_normalization":{g:{"known_channels":int(f["known"].sum()),"channels":len(f["known"])}
@@ -137,6 +161,7 @@ def audit_existing(torch,model,data,prepared,ck,report,split,device,batch,progre
          "calibration_parameters":ck["calibrators"]}
     for year in sorted({s[:4] for s in data["days"]}):
         out["feature_coverage_by_year"][year]=availability(data,prepared,np.flatnonzero(np.char.startswith(data["days"],year)))
+    fit_rows=custom.rows_for(data,split["fit"])
     for name in ("fit","early","calibration","retrospective"):
         progress("DIAGNOSTIC frozen checkpoint "+name)
         rows=custom.rows_for(data,split[name])
@@ -152,10 +177,13 @@ def audit_existing(torch,model,data,prepared,ck,report,split,device,batch,progre
                                        "calibrated":direction_metrics(q,y,data["days"][rr]),
                                        "calibration_slope":par["slope"],
                                        "raw_logit_std":float(logits.std()) if len(logits) else None}
+            if name in ("early","retrospective"):
+                result["horizons"][str(h)]["calibrated_strata"]=direction_strata(data,rr,k,q,fit_rows)
         result["interpretation"]="in-sample calibration" if name=="calibration" else "historical diagnostic only"
         out["partitions"][name]=result
     out["original_report_best_epoch"]=report["best_epoch"]
     out["original_training_log"]=report["training_log"]
+    out["strata_note"]="Overlapping descriptive strata; never used to select thresholds or candidates."
     return out
 
 
@@ -355,7 +383,8 @@ def candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,pro
                         "calibrated":direction_metrics(p,y[sc],data["days"][sc]),
                         "clock_prior":direction_metrics(prior,y[sc],data["days"][sc]),
                         "calibrated_minus_prior":d.m.paired_day_interval((p-y[sc])**2-(prior-y[sc])**2,data["days"][sc]),
-                        "calibration":params}
+                        "calibration":params,
+                        "descriptive_strata":direction_strata(data,sc,k,p,tr)}
     return {"mode":mode,"seed":seed,"best_epoch":best_epoch,"trace":trace,
             "gradient_conflict_at_initialization":conflict_start,"gradient_conflict_at_selected_epoch":conflict_end,
             "historical_score":result}
@@ -371,6 +400,8 @@ def run(root,manifest_path,audit_path,checkpoint_path,*,device_name,threads,batc
     manifest,mhash=fg.read_json(manifest_path)
     audit,ahash=fg.read_json(audit_path)
     ck,original=load_checkpoint(torch,checkpoint_path,mhash,ahash)
+    if "calendar" not in audit:
+        raise ValueError("Missing underlying calendar evidence")
     parts=v5.development_scope(manifest)
     old=custom.partitions(parts)
     if ck["fit_dates"]!=old["fit"] or ck["early_dates"]!=old["early"] or ck["calibration_dates"]!=old["calibration"]:
@@ -412,7 +443,7 @@ def run(root,manifest_path,audit_path,checkpoint_path,*,device_name,threads,batc
                 comparisons.append(candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,progress))
     report={"version":VERSION,"state":"historical_diagnostic_only","device":str(device),
             "checkpoint_sha256":original["checkpoint_sha256"],"manifest_sha256":mhash,"audit_sha256":ahash,
-            "source_evidence_matches_original":source==original.get("source_evidence"),
+            "source_evidence_matches_original":json.dumps(source,sort_keys=True)==json.dumps(original.get("source_evidence"),sort_keys=True),
             "source_evidence":source,"original_checkpoint_audit":audit_result,
             "memorization":tiny,"controlled_split":split,"comparisons":comparisons,
             "excluded_dates":parts[2],"reused_old_validation_not_used_for_new_candidates":True,
@@ -427,11 +458,12 @@ def run(root,manifest_path,audit_path,checkpoint_path,*,device_name,threads,batc
     with out.open("x",encoding="utf-8") as f:
         json.dump(report,f,indent=2,allow_nan=False)
     compact={"source_evidence_matches_original":report["source_evidence_matches_original"],
-             "checkpoint":{name:r["horizons"] for name,r in audit_result["partitions"].items()},
+             "checkpoint":{name:{h:{k:x[k] for k in ("raw","calibrated","calibration_slope","raw_logit_std")} for h,x in r["horizons"].items()} for name,r in audit_result["partitions"].items()},
              "coverage_by_year":{year:{"mean_available_banks":r["mean_available_banks"],"group_support":r["group_support"]}
                                  for year,r in audit_result["feature_coverage_by_year"].items()},
-             "memorization":tiny,"comparisons":[{k:x[k] for k in ("mode","seed","best_epoch","historical_score","gradient_conflict_at_selected_epoch")}
-                                               for x in comparisons]}
+             "memorization":tiny,"comparisons":[{"mode":x["mode"],"seed":x["seed"],"best_epoch":x["best_epoch"],
+                 "historical_score":{h:{k:r[k] for k in ("raw","calibrated","clock_prior","calibrated_minus_prior","calibration")} for h,r in x["historical_score"].items()},
+                 "gradient_conflict_at_selected_epoch":x["gradient_conflict_at_selected_epoch"]} for x in comparisons]}
     progress("DIAGNOSTIC RESULTS "+json.dumps(compact,indent=2,allow_nan=False))
     progress("REPORT "+str(out))
     return report
