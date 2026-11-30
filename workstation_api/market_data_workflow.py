@@ -276,6 +276,17 @@ def approve(expected_token: str, selection: str, from_date: str, to_date: str,
 
 def store_verified_dhan_access_token(token: str, *, confirm_local_storage: bool,
                                      client_id: str = "") -> dict:
+    # Manual replacement and automatic rotation must never race on .env.
+    from . import dhan_session_maintenance
+    with dhan_session_maintenance.credential_lock():
+        result = _store_verified_dhan_access_token(
+            token, confirm_local_storage=confirm_local_storage, client_id=client_id)
+    dhan_session_maintenance.wake()
+    return result
+
+
+def _store_verified_dhan_access_token(token: str, *, confirm_local_storage: bool,
+                                      client_id: str = "") -> dict:
     """Persist *verified* read-only Dhan access into ignored local .env only.
 
     The UI's one-time password field never persists in browser state or reports.
