@@ -169,7 +169,7 @@ def breakdown(result):
             "fees_inr": fees._money(charge), "net_inr": result["net_pnl_inr"]}
 
 
-def scenario(db, candidate, decision, hold, delay, capital, slippage, now):
+def scenario(db, candidate, decision, hold, delay, capital, slippage, now, *, exit_config=None):
     due, deadline = exit_clock(decision, hold)
     expected = {b["identity"]: tuple(b["terms"]) for b in candidate["legs"]}
     if due <= decision:
@@ -185,6 +185,12 @@ def scenario(db, candidate, decision, hold, delay, capital, slippage, now):
         if size["selected_lots"]!=candidate["lots"] or size["capital_inr"]!=capital:
             raise ValueError("Frozen sizing budget mismatch")
         risk_args["max_modeled_loss"]=size["max_modeled_loss_inr"]
+    if exit_config is not None:
+        from . import banknifty_adaptive_exit_research as adaptive
+        if "sizing" not in candidate:
+            raise ValueError("Adaptive exit research requires risk-budget candidates")
+        risk_args["exit_planner"]=adaptive.planner(db,candidate,exit_config,
+             participation=PARTICIPATION,slippage=slippage,fee=FEE)
     replay = r.replay(strategy=candidate["strategy"], identities=list(expected),
                       decision_utc=p._iso(decision), lots=candidate["lots"],
                       capital=capital, hold_minutes=hold, latency_ms=delay,

@@ -133,7 +133,7 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
            latency_ms=1000,window_seconds=60,max_skew_seconds=2.,
            participation_pct=25.,slippage_bps=5.,broker_profile="zerodha",
            now=None,exit_decision=None,fee_floor_per_side=0.,hold_seconds=None,first_book=None,
-           fixed_fee_per_side=None,liquidate_by=None,max_modeled_loss=None):
+           fixed_fee_per_side=None,liquidate_by=None,max_modeled_loss=None,exit_planner=None):
     now=now or paper._now()
     lookup=first_book or _first
     if hold_seconds is not None:
@@ -161,6 +161,8 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
         paper._check(max_modeled_loss,0,capital,"modeled loss budget")
         if fixed_fee_per_side is None or strategy not in DEBIT_RISK_STRATEGIES:
             raise ValueError("Risk-budget replay requires fixed fees and a supported debit strategy")
+    if exit_planner is not None and (not callable(exit_planner) or exit_decision is None or max_modeled_loss is None):
+        raise ValueError("Adaptive research requires an explicit maximum exit clock and debit budget")
     decision=ao.timestamp(decision_utc)
     if decision>now or not paper._regular(decision):
         raise ValueError("Choose an observed historical regular-session decision time with timezone")
@@ -237,6 +239,18 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
             return result
     result["entry_complete"]=True
     due=exit_decision if exit_decision is not None else max(stamps)+timedelta(seconds=hold_seconds if hold_seconds is not None else 60*hold_minutes)
+    if exit_planner is not None:
+        result["maximum_exit_decision_utc"]=paper._iso(due)
+        result["entry_window_end_utc"]=paper._iso(end)
+        if now<due:
+            result["state"]="future_exit_window_not_complete"
+            return result
+        planned,plan=exit_planner(entry,result["entries"],end,due)
+        if (not isinstance(planned,datetime) or planned.tzinfo is None or
+                not end<=planned<=due or planned<=max(stamps) or not isinstance(plan,dict)):
+            raise ValueError("Adaptive exit decision outside causal monitoring bounds")
+        due=planned
+        result["exit_plan"]=plan
     exit_ready=due+timedelta(microseconds=max(1,round(latency_ms*1000)))
     exit_end=min(exit_ready+timedelta(seconds=window_seconds),close-timedelta(microseconds=1))
     result["exit_decision_utc"]=paper._iso(due)

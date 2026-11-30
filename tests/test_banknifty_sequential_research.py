@@ -117,6 +117,30 @@ class SequentialTests(TestCase):
             self.assertEqual(e.cash,100000.)
             self.assertEqual(e.trades,0)
 
+    def test_sequential_adaptive_clock_accepts_early_observed_exit(self):
+        config={"exit_mode":"trailing","stop_net":500.,"target_net":300.,"trail_net":100.}
+        def adaptive_replay(db,c,d,h,delay,capital,slip,now,*,exit_config):
+            x=settled(db,c,d,h,delay,capital,slip,now)
+            from datetime import timedelta
+            maximum,_=s.matrix.exit_clock(d,h)
+            first=d+timedelta(milliseconds=delay,seconds=5)
+            due=first+timedelta(seconds=5)
+            exit_=due+timedelta(milliseconds=delay)
+            x.update(exit_decision_utc=s.p._iso(due),exit_ready_utc=s.p._iso(exit_),
+                     exit_received_utc=s.p._iso(exit_),exit_window_end_utc=s.p._iso(exit_+timedelta(seconds=5)),
+                     maximum_exit_decision_utc=s.p._iso(maximum),entry_window_end_utc=s.p._iso(first),
+                     exit_plan={"trigger_clock_utc":s.p._iso(due),"first_monitor_utc":s.p._iso(first),
+                                "maximum_exit_utc":s.p._iso(maximum),"config":exit_config,
+                                "marks_are_fills":False,"exit_trigger":"loss_mark"})
+            x["exits"][0]["received_utc"]=s.p._iso(exit_)
+            return x
+        with patch.object(s.matrix,"select_at",side_effect=candidate),patch.object(s.matrix,"scenario",side_effect=adaptive_replay):
+            e=self.env(exit_config=config)
+            x=e.step("long_ce:60")
+        self.assertEqual(x["reward_inr"],-660.)
+        self.assertEqual(x["next_observation"]["clock_ist"],"10:30")
+        self.assertEqual(x["execution"]["exit_plan"]["exit_trigger"],"loss_mark")
+
     def test_no_source_flat_baselines_never_invent_trades(self):
         with sqlite3.connect(":memory:") as db:
             r=s.run(db,{},[DAY],[DAY],now=NOW)

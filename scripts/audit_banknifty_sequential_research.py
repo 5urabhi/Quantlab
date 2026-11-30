@@ -23,7 +23,20 @@ def main():
     p.add_argument("--max-lots",type=int,default=3)
     p.add_argument("--delay-ms",type=int,choices=seq.matrix.DELAYS,default=2000)
     p.add_argument("--hold-minutes",type=int,choices=seq.matrix.HOLDS,default=5)
+    p.add_argument("--exit-mode",choices=("fixed",*seq.adaptive.MODES),default="fixed")
+    p.add_argument("--stop-net",type=float)
+    p.add_argument("--target-net",type=float)
+    p.add_argument("--trail-net",type=float)
+    p.add_argument("--liquidity-grace-seconds",type=int,default=20)
     a=p.parse_args()
+    exit_config=None
+    if a.exit_mode!="fixed":
+        if any(v is None for v in (a.stop_net,a.target_net,a.trail_net)):
+            p.error("Explicit --stop-net --target-net --trail-net are required for adaptive research")
+        exit_config=seq.adaptive.validate({"exit_mode":a.exit_mode,"stop_net":a.stop_net,
+            "target_net":a.target_net,"trail_net":a.trail_net,"liquidity_grace_seconds":a.liquidity_grace_seconds})
+    elif any(v is not None for v in (a.stop_net,a.target_net,a.trail_net)):
+        p.error("Exit marks require a non-fixed exit mode")
     if not 1<=a.sessions<=10:p.error("Choose 1–10 sessions")
     root=a.shared_root.resolve();service.DATA=root/"data"
     if not service.DATA.is_dir():p.error("Shared data directory unavailable")
@@ -38,7 +51,7 @@ def main():
         db.execute("BEGIN")
         report=seq.run(db,index,dates,regular,capital=a.capital,session_loss_budget=a.session_loss_budget,
                        per_position_loss=a.risk_budget,max_lots=a.max_lots,delay_ms=a.delay_ms,
-                       hold_minutes=a.hold_minutes,progress=lambda s:print(s,flush=True))
+                       hold_minutes=a.hold_minutes,exit_config=exit_config,progress=lambda s:print(s,flush=True))
     report.update(underlying_report_sha256=sha256(a.underlying_report.read_bytes()).hexdigest(),
                   index_source_hashes=hashes,index_rejected_receipts=rejected)
     out=root/"results"/("banknifty_sequential_research_"+uuid.uuid4().hex+".json")

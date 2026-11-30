@@ -186,6 +186,45 @@ class PaperExecutionTests(TestCase):
         self.assertEqual(y["net_pnl_inr"],240.)
         self.assertEqual(y["total_fees_inr"],60.)
 
+    def test_adaptive_trailing_mark_is_not_a_fill(self):
+        from contextlib import closing
+        from workstation_api import banknifty_execution_matrix as matrix, advanced_options
+        candidate={"kind":"long_ce","strategy":"LONG_OPTION","lots":1,
+                   "legs":[{"identity":CE,"terms":[EXPIRY,63000.,"CE",30]}],
+                   "sizing":{"selected_lots":1,"capital_inr":100000.,"max_modeled_loss_inr":10000.}}
+        config={"exit_mode":"trailing","stop_net":500.,"target_net":300.,"trail_net":100.}
+        self.save(NOW+timedelta(seconds=2),bid=99,ask=100)
+        self.save(NOW+timedelta(seconds=6),bid=120,ask=121)
+        self.save(NOW+timedelta(seconds=11),bid=115,ask=116)
+        with closing(advanced_options._read_database()) as db:
+            x=matrix.scenario(db,candidate,NOW,1,2000,100000.,0.,NOW+timedelta(minutes=2),exit_config=config)
+        self.assertEqual(x["state"],"exit_unobservable")
+        self.assertEqual(x["exit_plan"]["exit_trigger"],"trailing_stop")
+        self.assertIsNone(x["net_pnl_inr"])
+        self.assertEqual(x["exit_decision_utc"],paper._iso(NOW+timedelta(seconds=12)))
+        self.save(NOW+timedelta(seconds=15),bid=110,ask=111)
+        self.save(NOW+timedelta(seconds=16),bid=130,ask=131)
+        with closing(advanced_options._read_database()) as db:
+            y=matrix.scenario(db,candidate,NOW,1,2000,100000.,0.,NOW+timedelta(minutes=2),exit_config=config)
+        self.assertTrue(y["exit_complete"])
+        self.assertEqual(y["net_pnl_inr"],240.)
+        self.assertEqual(y["exit_plan"],x["exit_plan"])
+        self.assertEqual(y["exit_plan"]["trace"][-1]["mark"]["mark_net_inr"],390.)
+        self.assertEqual(y["exit_plan"]["trace"][-1]["peak_net_inr"],540.)
+        self.assertEqual(y["exits"][0]["received_utc"],paper._iso(NOW+timedelta(seconds=15)))
+        self.assertEqual(y["total_fees_inr"],60.)
+
+    def test_adaptive_exit_planner_cannot_move_clock_outside_bounds(self):
+        self.save(NOW+timedelta(seconds=2))
+        due=NOW+timedelta(minutes=1)
+        args=dict(strategy="LONG_OPTION",identities=[CE],decision_utc=paper._iso(NOW),
+                  hold_minutes=1,window_seconds=5,participation_pct=25,slippage_bps=0,
+                  fixed_fee_per_side=30.,max_modeled_loss=10000.,exit_decision=due,
+                  now=NOW+timedelta(minutes=2))
+        for invalid in (NOW,due+timedelta(seconds=1)):
+            with self.assertRaisesRegex(ValueError,"causal monitoring bounds"):
+                replay.replay(**args,exit_planner=lambda *a:(invalid,{}))
+
     def test_matrix_selects_only_verified_predecision_contracts(self):
         from contextlib import closing
         from workstation_api import banknifty_execution_matrix as matrix, advanced_options
