@@ -38,6 +38,11 @@ Other existing product capabilities must remain usable: Guided Research; mathema
 
 ## Current evidence and priorities
 
+**November 30 feature-group benchmark (operator-provided local output):** 1,231 observed sessions, five-minute horizon, chronological frozen V4 splits, 79,339/79,694 observed training anchors and 3,479/3,479 each for validation and evaluation (49 sessions each). E ranked first by validation three-class Brier (0.485260), but evaluation Brier 0.598135 and conditional sign accuracy 51.40% do not establish directional qualification. B evaluation Brier 0.596952 and conditional sign accuracy 51.56% are descriptive, not a post-hoc model selection rule. D_verified/D_estimated blocked by insufficient as-of weight support; G blocked by no verified historical futures contract/roll adapter. Preserve the frozen report `banknifty_feature_groups_ff1d2b278d8348a7bc0ab0382f8898da.json`; do not promote or tune on evaluation. Next: inspect causal support and validation-only incremental features before a new independently held-out evaluation.
+
+**Data Center V3 compact layout (implementation, browser acceptance pending):** Market Library separates overview/maintenance, coverage timeline, and data types/records; inventory totals remain above the navigation. Secondary source snapshots and recording activity are expandable; original evidence, authorization, and recorder guards remain intact. A previously checked legacy bank policy report schedules a guarded refresh without bypassing provider cooldown. Unavailable bank counts remain unverified or explicit lower bounds, not invented completeness.
+
+
 This is a dated evidence register, not a new independent acceptance run. Local output provided by the operator and checked repository code are distinct from CI and empirical validation.
 
 | Area | Evidence / current state | Limits / remaining work |
