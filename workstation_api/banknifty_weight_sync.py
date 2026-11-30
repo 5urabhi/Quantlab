@@ -156,7 +156,8 @@ def sync(directory,first,last,*,confirmed=False,download_authorized=False,
          should_stop=lambda:False):
     if confirmed is not True:raise ValueError("Confirm reviewed authorized local archive use")
     if download_authorized and (written_consent is not True or not isinstance(permission_reference,str)
-                                or not permission_reference.strip() or len(permission_reference)>200):
+                                or not permission_reference.strip() or len(permission_reference)>200
+                                or permission_reference.strip().casefold() in {"your_permission_reference","permission_reference","placeholder","your_permission_here"}):
         raise ValueError(PERMISSION_NOTE)
     months=month_keys(first,last)
     now=datetime.now(timezone.utc)

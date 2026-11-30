@@ -46,6 +46,8 @@ class WeightSyncTests(TestCase):
     def test_consent_required_before_network(self):
         with patch.object(s.httpx,"Client",side_effect=AssertionError("No network")):
             with self.assertRaises(ValueError):s.sync(self.local,"2026-10","2026-10",confirmed=True,download_authorized=True)
+            with self.assertRaises(ValueError):s.sync(self.local,"2026-10","2026-10",confirmed=True,download_authorized=True,
+                                                     written_consent=True,permission_reference="YOUR_PERMISSION_REFERENCE")
 
     def test_authorized_download_then_reuse(self):
         calls=[]

@@ -40,3 +40,7 @@ Remaining: actual FO and action imports, cross-check FO minute and OI units,
 official announcement provenance, complete realized calendar, historical
 price adjustment audit, weight estimation and independent publication
 evidence. Never call absence of a report proof of zero events.
+
+## Effective constituent exposure experiment
+
+`scripts.estimate_banknifty_effective_weights` reads verified original minute sources sequentially. Use single BLAS thread and low scheduling priority. It constructs disjoint complete 5-minute open-to-close returns, excludes post-continuous-session bank observations, fits a nonnegative unit-sum ridge regression on strictly earlier sessions with unchanged membership, and produces a separate research JSON. It compares estimated prior-data exposures to official same-day month-end weights only after fitting. It does NOT use those reports for fitting or pretend the estimates are official daily weights. No integration into the active model until diagnostics and prospective validation are reviewed.
