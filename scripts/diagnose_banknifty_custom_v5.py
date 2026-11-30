@@ -244,7 +244,8 @@ def small_train(torch,config,args,y,k,device,steps,progress,name,*,test=None):
                     p=model(*test[0])["sign"][:,k]
                     row["synthetic_unseen_accuracy"]=float(((p>=0)==test[1]).float().mean().cpu())
             trace.append(row)
-            progress(f"DIAGNOSTIC {name} epoch {step}/{steps} acc={acc:.4f} grad={norm:.5g}")
+            extra=f" unseen_acc={row['synthetic_unseen_accuracy']:.4f}" if test is not None else ""
+            progress(f"DIAGNOSTIC {name} epoch {step}/{steps} acc={acc:.4f} grad={norm:.5g}"+extra)
         if first is not None and step>=max(50,first+10):
             break
     with torch.no_grad():
@@ -294,23 +295,34 @@ def targets(torch,data,rows,device):
 def gradient_conflict(torch,model,prepared,data,rows,device):
     """Gradient agreement on shared trunk; descriptive minibatch diagnostic."""
     from workstation_api.market_dynamics_v5 import joint_loss
-    model.eval()
-    out=model(*tensor_inputs(torch,prepared,rows,device))
-    w=torch.as_tensor(d.m.day_weights(data["days"][rows]),dtype=torch.float32,device=device)
-    _,parts=joint_loss(out,*targets(torch,data,rows,device),w)
-    prefixes=("bank.","index.","query.","key.","value.","peer.","global_context.","fusion.","temporal.","candle.","state.","router.","experts.","identity","lag","horizon.")
-    params=[p for name,p in model.named_parameters() if name.startswith(prefixes)]
-    flat={}
-    for name,loss in parts.items():
-        grads=torch.autograd.grad(loss,params,retain_graph=True,allow_unused=True)
-        flat[name]=torch.cat([(g.detach().float() if g is not None else torch.zeros_like(p)).reshape(-1)
-                              for p,g in zip(params,grads)])
-    norms={k:float(v.norm().cpu()) for k,v in flat.items()}
-    a=flat["sign"]
-    cos={k:(float((a@b/(a.norm()*b.norm())).cpu()) if norms["sign"]>0 and norms[k]>0 else None)
-         for k,b in flat.items() if k!="sign"}
-    return {"rows":len(rows),"shared_gradient_norms":norms,"cosine_with_direction":cos,
-            "note":"Negative cosine indicates local gradient conflict, not proof of persistent interference."}
+    # cuDNN's GRU inference forward does not retain the training reserve
+    # required for backward. This probe needs deterministic eval-mode
+    # gradients (dropout off), including repeated per-objective backwards.
+    # Use the native autograd implementation for this small probe only.
+    # Do not change the CUDA backend used by actual training.
+    modes=[(module,module.training) for module in model.modules()]
+    try:
+        model.eval()
+        with torch.enable_grad(), torch.backends.cudnn.flags(enabled=False):
+            out=model(*tensor_inputs(torch,prepared,rows,device))
+            w=torch.as_tensor(d.m.day_weights(data["days"][rows]),dtype=torch.float32,device=device)
+            _,parts=joint_loss(out,*targets(torch,data,rows,device),w)
+            prefixes=("bank.","index.","query.","key.","value.","peer.","global_context.","fusion.","temporal.","candle.","state.","router.","experts.","identity","lag","horizon.")
+            params=[p for name,p in model.named_parameters() if name.startswith(prefixes)]
+            flat={}
+            for name,loss in parts.items():
+                grads=torch.autograd.grad(loss,params,retain_graph=True,allow_unused=True)
+                flat[name]=torch.cat([(g.detach().float() if g is not None else torch.zeros_like(p)).reshape(-1)
+                                      for p,g in zip(params,grads)])
+            norms={k:float(v.norm().cpu()) for k,v in flat.items()}
+            a=flat["sign"]
+            cos={k:(float((a@b/(a.norm()*b.norm())).cpu()) if norms["sign"]>0 and norms[k]>0 else None)
+                 for k,b in flat.items() if k!="sign"}
+            return {"rows":len(rows),"shared_gradient_norms":norms,"cosine_with_direction":cos,
+                    "note":"Negative cosine indicates local gradient conflict, not proof of persistent interference."}
+    finally:
+        for module,training in modes:
+            module.training=training
 
 
 def score_logits(data,rows,raw):
