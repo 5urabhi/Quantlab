@@ -27,6 +27,7 @@ import uuid
 
 import pandas as pd
 
+from .india_market_clock import india_today
 from . import service, shared_market_data, columnar_cache
 
 LOCK = RLock()
@@ -91,7 +92,7 @@ def _parse_csv(payload: bytes) -> tuple[list[tuple[str, float]], str]:
                     raise ValueError("Daily timestamp is missing an explicit timezone")
                 day = timestamp.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
             stamp = date.fromisoformat(day)
-            if stamp > date.today() or stamp.year < 1990 or day in seen:
+            if stamp > india_today() or stamp.year < 1990 or day in seen:
                 raise ValueError("Future, repeated, or invalid original trading dates")
             seen.add(day)
             value = float(price)
