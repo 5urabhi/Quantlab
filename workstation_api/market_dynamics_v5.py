@@ -45,7 +45,7 @@ class MarketDynamicsV5(nn.Module):
         self.passage = nn.Linear(width, 3)
         self.timing = nn.Linear(width, 1)
 
-    def forward(self, candle, technical, banks, bank_valid, peers, global_features, history_valid):
+    def encode(self, candle, technical, banks, bank_valid, peers, global_features, history_valid):
         b,t,n,_ = banks.shape
         if n != self.bank_count or technical.shape[:2] != (b,t):
             raise ValueError("Invalid V5 input dimensions")
@@ -69,6 +69,10 @@ class MarketDynamicsV5(nn.Module):
         seq,_ = self.temporal(fused)
         raw = self.candle(candle.transpose(1,2)).squeeze(-1)
         state = self.state(torch.cat((seq[:,-1],raw),dim=-1))
+        return state, attention
+
+    def forward(self, candle, technical, banks, bank_valid, peers, global_features, history_valid):
+        state, attention = self.encode(candle, technical, banks, bank_valid, peers, global_features, history_valid)
         h = state[:,None,:]+self.horizon.weight[None,:,:]
         gate = self.router(h).softmax(-1)
         expert = torch.stack([net(h) for net in self.experts],dim=-2)
