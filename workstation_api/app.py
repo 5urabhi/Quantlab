@@ -1682,7 +1682,10 @@ class DhanRenewalConsent(BaseModel):
 @app.post("/api/trading-cockpit/auto-depth/renewal-consent")
 def banknifty_renewal_consent(body: DhanRenewalConsent):
     try:
-        return auto_option_depth.set_token_renewal(body.enabled, confirm_renewal=body.confirm_renewal)
+        from . import dhan_session_maintenance
+        result=auto_option_depth.set_token_renewal(body.enabled, confirm_renewal=body.confirm_renewal)
+        dhan_session_maintenance.wake()
+        return result
     except (ValueError, OSError, sqlite3.Error) as exc:
         bad(exc)
 
@@ -5249,14 +5252,44 @@ def _submit_market_maintenance():
         return None
 
 
+def _dhan_renewal_verified():
+    # Existing recorders observe the credential rotation at reconnect boundaries.
+    # Do not arm a disabled recorder or clear rate-limit/storage guards.
+    data_maintenance.credentials_verified()
+    auto_option_depth.resume_if_armed()
+    auto_option_chain.resume_if_armed()
+    full_option_feed.resume_if_armed()
+
+
 @app.on_event("startup")
 def start_market_library_maintenance():
+    from . import dhan_session_maintenance
     data_maintenance.start(_submit_market_maintenance)
+    dhan_session_maintenance.start(_dhan_renewal_verified)
 
 
 @app.on_event("shutdown")
 def stop_market_library_maintenance():
+    from . import dhan_session_maintenance
+    dhan_session_maintenance.shutdown()
     data_maintenance.shutdown()
+
+
+@app.get("/api/dhan/session-renewal")
+def dhan_session_renewal_status():
+    from . import dhan_session_maintenance
+    return dhan_session_maintenance.status()
+
+
+@app.post("/api/dhan/session-renewal")
+def dhan_session_renewal_configure(body: DhanRenewalConsent):
+    from . import dhan_session_maintenance
+    try:
+        auto_option_depth.set_token_renewal(body.enabled, confirm_renewal=body.confirm_renewal)
+        dhan_session_maintenance.wake()
+        return dhan_session_maintenance.status()
+    except (ValueError,OSError,sqlite3.Error) as exc:
+        bad(exc)
 
 
 @app.get("/api/data-manager/maintenance")
