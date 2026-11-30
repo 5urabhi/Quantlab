@@ -8,6 +8,7 @@ import ResearchPythonLab from './ResearchPythonLab'
 import {marketApi,marketPost,readableError} from './tradingCockpitApi'
 import './trading-cockpit.css'
 import LiveFeedPanel from './LiveFeedPanel'
+import DhanRenewalPanel from './DhanRenewalPanel'
 import TradingAcceptancePanel from './TradingAcceptancePanel'
 import {ManualTradeCharts,PredictionCharts} from './TradeJournalCharts'
 import type {OptionContract} from './OptionChainLive'
@@ -509,6 +510,7 @@ export default function TradingCockpit({selectedView,focusLive,integrated=false,
       {dhanCheck&&!dhanCheck.ok&&<p className="tc-warning">{dhanCheck.message}</p>}
       {tokenError&&<div className="tc-error" role="alert">{tokenError}</div>}
       {tokenMessage&&<p className="tc-confirm" role="status">{tokenMessage}</p>}
+      <DhanRenewalPanel/>
       {tokenForm&&<form className="tc-token-form" onSubmit={event=>void connectDhan(event)}>
         <label>New token from Dhan Web<input type="password" autoComplete="off" value={dhanToken} onChange={event=>setDhanToken(event.target.value)} placeholder="Paste Dhan access token"/></label>
         <label>Optional Dhan client ID (normally discovered automatically from your broker profile)
