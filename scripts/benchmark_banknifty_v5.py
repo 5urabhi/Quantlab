@@ -5,7 +5,6 @@ heads and retrospective magnitude estimates. The already exposed V4 evaluation
 dates are excluded from all V5 fitting/scoring. No live qualification.
 """
 import argparse
-from collections import Counter
 from datetime import date, datetime
 from importlib.util import find_spec
 from pathlib import Path
@@ -81,7 +80,7 @@ def views(data):
     index = np.column_stack((data["blocks"]["A"], data["blocks"]["B"], p[:, :-1]))
     context = np.column_stack((index, data["blocks"]["C"], data["blocks"]["E"],
                                data["blocks"]["F"], p[:, -1]))
-    return {"index": index, "context": context}
+    return {"index": index, "context": context, "patterns": p}
 
 
 def available_algorithms(requested):
@@ -216,15 +215,21 @@ def gate_metrics(move, sign, y, days):
             "flat_calls": int((call & (y == 1)).sum())}
 
 
-def scores(move, sign, prob, y, days, ref):
+def base_rates(y, days, train):
+    material = train[y[train] != 1]
+    return (float(d.m._avg(y[train] != 1, days[train])),
+            float(d.m._avg(y[material] == 2, days[material])))
+
+
+def scores(move, sign, prob, y, days, ref, rates):
     material = y != 1
     result = fg.metrics(prob, y, days)
     result["movement_brier"] = float(d.m._avg((move-material)**2, days))
-    result["movement_reliability"] = d.m.probability_metrics(move, material, days, float(d.m._avg(ref[0], days)))
+    result["movement_reliability"] = d.m.probability_metrics(move, material, days, rates[0])
     if material.any():
         actual = y[material] == 2
         result["conditional_sign_reliability"] = d.m.probability_metrics(
-            sign[material], actual, days[material], float(d.m._avg(ref[1][material], days[material])))
+            sign[material], actual, days[material], rates[1])
         result["conditional_sign_minus_clock_prior"] = d.m.paired_day_interval(
             (sign[material]-actual)**2-(ref[1][material]-actual)**2, days[material])
     else:
@@ -233,6 +238,28 @@ def scores(move, sign, prob, y, days, ref):
     result["three_class_minus_clock_prior"] = fg.paired(prob, ref[2], y, days)
     result["selective"] = gate_metrics(move, sign, y, days)
     return result
+
+
+def regime_summary(patterns, data, y, train, score, pred, ref, rates):
+    """Ex ante descriptive regime strata, not a fitted HMM or selection gate."""
+    vol, efficiency = patterns[:, 3], patterns[:, 5]
+    fit = vol[train][np.isfinite(vol[train])]
+    if len(fit) < 20:
+        return {"state": "insufficient_training_ranges"}
+    low, high = np.quantile(fit, [.25, .75])
+    strata = {"compressed_range": vol[score] <= low,
+              "expanded_range": vol[score] >= high,
+              "directional_path": efficiency[score] >= .60,
+              "choppy_path": efficiency[score] <= .25}
+    result = {}
+    for name, mask in strata.items():
+        if len(np.unique(data["days"][score][mask])) < MIN_SCORE_DAYS:
+            result[name] = {"state": "insufficient_sessions", "rows": int(mask.sum())}
+        else:
+            result[name] = scores(*(p[mask] for p in pred), y[score][mask],
+                                  data["days"][score][mask], tuple(p[mask] for p in ref), rates)
+    return {"range_15bar_training_quartiles_bps": [float(low), float(high)],
+            "overlapping_strata": True, "used_for_selection": False, "strata": result}
 
 
 def evaluate_horizon(data, matrices, parts, k, algorithms, threads, progress=print):
@@ -251,7 +278,7 @@ def evaluate_horizon(data, matrices, parts, k, algorithms, threads, progress=pri
             progress(f"V5 horizon {data['horizons'][k]} fold {fold_id} {name}")
             pred = prior if algorithm == "prior" else two_heads(
                 algorithm, matrices[view], data, y, train, cal, score, threads)
-            records[name]["folds"].append(scores(*pred, y[score], data["days"][score], prior))
+            records[name]["folds"].append(scores(*pred, y[score], data["days"][score], prior, base_rates(y, data["days"], train)))
     # Rank by conditional sign probability quality; joint Brier breaks ties.
     # These are development folds, not independent final evidence.
     def rank(name):
@@ -270,9 +297,11 @@ def evaluate_horizon(data, matrices, parts, k, algorithms, threads, progress=pri
     pred = prior if algorithm == "prior" else two_heads(
         algorithm, matrices[view], data, y, train, cal, score, threads)
     progress(f"V5 horizon {data['horizons'][k]} retrospective {winner}")
+    rates = base_rates(y, data["days"], train)
     return {"candidates": records, "development_ranking": ranking, "selected": winner,
-            "retrospective_selected": scores(*pred, y[score], data["days"][score], prior),
-            "retrospective_clock_prior": scores(*prior, y[score], data["days"][score], prior),
+            "retrospective_selected": scores(*pred, y[score], data["days"][score], prior, rates),
+            "retrospective_clock_prior": scores(*prior, y[score], data["days"][score], prior, rates),
+            "descriptive_regimes": regime_summary(matrices["patterns"], data, y, train, score, pred, prior, rates),
             "magnitude": magnitude(matrices[view], data, k, train, score, threads),
             "coverage": {label: {"scheduled": int((np.isin(data["days"], dates) & data["scheduled_by_horizon"][:, k]).sum()),
                                  "observed": len(observed_rows(data, dates, k))}
@@ -352,7 +381,7 @@ def run(root, manifest_path, audit_path, horizons, requested, threads, progress=
             "limitations": ["Previously studied historical development and validation, not independent prospective data.",
                             "Five-minute decision stride and delayed open-to-open labels; no executable option prices.",
                             "Handcrafted causal pattern descriptors, not a fitted latent-regime or first-passage timing model.",
-                            "Point/return magnitude medians, not a joint OHLC distribution.",
+                            "Return and excursion medians in bps, not a joint OHLC distribution.",
                             "No fitted model artifact or prospective prediction recorder in phase 1.",
                             "No tuning on the excluded evaluation period, no trading qualification."],
             "provider_requests": 0, "trade_qualified": False, "broker_orders_enabled": False}
