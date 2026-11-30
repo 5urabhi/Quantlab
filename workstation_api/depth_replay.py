@@ -78,11 +78,62 @@ def _entry_risk(strategy,entry,actions,entries,units):
     return entry_cash,max_loss,risk
 
 
+DEBIT_RISK_STRATEGIES=("LONG_OPTION","bull_call_debit","bear_put_debit")
+
+
+def debit_budget(strategy,books,actions,entries,units,*,capital,max_modeled_loss,
+                 participation_pct,slippage_bps,broker_profile,fixed_fee_per_side):
+    """Conditional debit-position funding and loss checks on ONE known book set.
+
+    Terminal payoff loss and current round-trip crossing loss are distinct
+    modeled quantities, neither a guarantee of maximum liquidation loss.
+    Gross buy funding does not assume proceeds from the short leg are
+    available before the hedge is purchased. Reserve modeled exit fees.
+    Only original verified books from the caller's current decision clock
+    may enter this calculation. No future prices or return forecasts.
+    """
+    if strategy not in DEBIT_RISK_STRATEGIES:
+        raise ValueError("Risk-budget sizing supports long options and debit verticals only")
+    paper._check(capital,1000,1e7,"capital")
+    paper._check(max_modeled_loss,0,capital,"modeled loss budget")
+    paper._check(fixed_fee_per_side,0,1000,"fixed fee")
+    if len(books)!=len(entries) or len(actions)!=len(entries) or not entries:
+        raise ValueError("Incompatible debit entry legs")
+    out={"accepted":False,"reason":None,"modeled_loss_budget_inr":max_modeled_loss,
+         "capital_budget_inr":capital,"units":units,"broker_margin_verified":False,
+         "actual_max_loss_certified":False}
+    if any(e["displayed_fill_units"]!=units for e in entries):
+        return {**out,"reason":"entry_depth_insufficient"}
+    cash,payoff_loss,_=_entry_risk(strategy,books,actions,entries,units)
+    if cash>=0:
+        return {**out,"reason":"not_a_positive_net_debit"}
+    closing=[_execute(book,"SELL" if action=="BUY" else "BUY",units,
+                      participation_pct,slippage_bps,broker_profile,
+                      fixed_fee_per_side=fixed_fee_per_side)
+             for book,action in zip(books,actions)]
+    if any(e["displayed_fill_units"]!=units for e in closing):
+        return {**out,"reason":"roundtrip_depth_insufficient"}
+    exit_reserve=fees._money(len(actions)*fixed_fee_per_side)
+    funding=fees._money(sum(-e["cashflow"] for e in entries if e["action"]=="BUY")+exit_reserve)
+    terminal=fees._money(payoff_loss+exit_reserve)
+    immediate=fees._money(cash+sum(e["cashflow"] for e in closing))
+    modeled_loss=fees._money(max(terminal,-immediate,0.))
+    reason=("capital_funding_limit" if funding>capital else
+            "modeled_loss_limit" if modeled_loss>max_modeled_loss else "within_modeled_budgets")
+    return {**out,"accepted":reason=="within_modeled_budgets","reason":reason,
+            "entry_cashflow_inr":cash,"gross_buy_funding_with_exit_fee_reserve_inr":funding,
+            "entry_fees_inr":fees._money(sum(e["fees"] for e in entries)),
+            "exit_fee_reserve_inr":exit_reserve,
+            "terminal_payoff_loss_plus_exit_fee_reserve_inr":terminal,
+            "immediate_roundtrip_net_inr":immediate,
+            "modeled_loss_proxy_inr":modeled_loss}
+
+
 def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes=5,
            latency_ms=1000,window_seconds=60,max_skew_seconds=2.,
            participation_pct=25.,slippage_bps=5.,broker_profile="zerodha",
            now=None,exit_decision=None,fee_floor_per_side=0.,hold_seconds=None,first_book=None,
-           fixed_fee_per_side=None,liquidate_by=None):
+           fixed_fee_per_side=None,liquidate_by=None,max_modeled_loss=None):
     now=now or paper._now()
     lookup=first_book or _first
     if hold_seconds is not None:
@@ -106,6 +157,10 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
         paper._check(fixed_fee_per_side,0,1000,"fixed total fee per executed leg side")
         if fee_floor_per_side:
             raise ValueError("Choose a fixed fee or a broker fee floor, not both")
+    if max_modeled_loss is not None:
+        paper._check(max_modeled_loss,0,capital,"modeled loss budget")
+        if fixed_fee_per_side is None or strategy not in DEBIT_RISK_STRATEGIES:
+            raise ValueError("Risk-budget replay requires fixed fees and a supported debit strategy")
     decision=ao.timestamp(decision_utc)
     if decision>now or not paper._regular(decision):
         raise ValueError("Choose an observed historical regular-session decision time with timezone")
@@ -124,6 +179,8 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
         "entry_complete":False,"exit_complete":False,"entry_risk_proxy":None,
         "fee_model":"fixed_total_per_executed_leg_side" if fixed_fee_per_side is not None else "broker_schedule_with_optional_floor",
         "fixed_fee_per_side":fixed_fee_per_side,
+        "max_modeled_loss_inr":max_modeled_loss,
+        "delayed_entry_budget_check":None,
         "liquidation_deadline_utc":paper._iso(close),
         "broker_margin_verified":False,"broker_orders_enabled":False,
         "warning":"Conditional quote-depth replay, not actual orders. Multi-leg results require all "
@@ -167,6 +224,17 @@ def replay(*,strategy,identities,decision_utc,lots=1,capital=50000.,hold_minutes
     if risk>capital:
         result["state"]="insufficient_hypothetical_risk_budget"
         return result
+    if max_modeled_loss is not None:
+        budget=debit_budget(strategy,entry,actions,result["entries"],units,capital=capital,
+                            max_modeled_loss=max_modeled_loss,participation_pct=participation_pct,
+                            slippage_bps=slippage_bps,broker_profile=broker_profile,
+                            fixed_fee_per_side=fixed_fee_per_side)
+        result["delayed_entry_budget_check"]=budget
+        if not budget["accepted"]:
+            # Conditional all-leg hypothetical gate on the FIRST delayed book;
+            # never downsize after observing the price or hunt later quotes.
+            result["state"]="delayed_entry_budget_rejected"
+            return result
     result["entry_complete"]=True
     due=exit_decision if exit_decision is not None else max(stamps)+timedelta(seconds=hold_seconds if hold_seconds is not None else 60*hold_minutes)
     exit_ready=due+timedelta(microseconds=max(1,round(latency_ms*1000)))

@@ -167,6 +167,25 @@ class PaperExecutionTests(TestCase):
         with self.assertRaises(ValueError):
             replay.replay(**args,fee_floor_per_side=30.)
 
+    def test_delayed_debit_budget_rechecks_first_book_without_downsizing(self):
+        self.save(NOW+timedelta(seconds=2),bid=199,ask=200)
+        self.save(NOW+timedelta(seconds=3),bid=99,ask=100)
+        self.save(NOW+timedelta(seconds=64),bid=210,ask=211)
+        args=dict(strategy="LONG_OPTION",identities=[CE],decision_utc=paper._iso(NOW),
+                  hold_minutes=1,window_seconds=5,participation_pct=100,slippage_bps=0,
+                  fixed_fee_per_side=30.,now=NOW+timedelta(minutes=3))
+        x=replay.replay(**args,max_modeled_loss=4000.)
+        self.assertEqual(x["state"],"delayed_entry_budget_rejected")
+        self.assertFalse(x["entry_complete"])
+        self.assertIsNone(x["net_pnl_inr"])
+        self.assertEqual(x["entries"][0]["vwap"],200.)
+        self.assertEqual(x["delayed_entry_budget_check"]["modeled_loss_proxy_inr"],6060.)
+        self.assertEqual(x["exits"],[])
+        y=replay.replay(**args,max_modeled_loss=7000.)
+        self.assertTrue(y["exit_complete"])
+        self.assertEqual(y["net_pnl_inr"],240.)
+        self.assertEqual(y["total_fees_inr"],60.)
+
     def test_matrix_selects_only_verified_predecision_contracts(self):
         from contextlib import closing
         from workstation_api import banknifty_execution_matrix as matrix, advanced_options
@@ -207,6 +226,13 @@ class PaperExecutionTests(TestCase):
             self.assertEqual([b["identity"] for b in by_kind["bull_call_debit"]["legs"]],[CE,HIGH])
             selected=by_kind["long_ce"]
             self.assertEqual(selected["legs"][0]["identity"],CE)
+            sized,state=matrix.select_at(db,NOW,100000.,3,0.,risk_budget=8000.)
+            self.assertEqual(state,"selected")
+            sized={c["kind"]:c for c in sized}
+            self.assertEqual(sized["long_ce"]["legs"][0]["identity"],HIGH)
+            self.assertEqual(sized["long_ce"]["lots"],2)
+            self.assertEqual([x["identity"] for x in sized["bull_call_debit"]["legs"]],[CE,HIGH])
+            self.assertEqual(sized["bull_call_debit"]["lots"],1)
             result=matrix.scenario(db,selected,NOW,1,1000,100000.,0.,NOW+timedelta(minutes=2))
         self.assertTrue(result["exit_complete"])
         self.assertEqual(result["entries"][0]["vwap"],300.)

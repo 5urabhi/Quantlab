@@ -10,7 +10,7 @@ from statistics import mean
 
 from . import advanced_options as ao, auto_paper_selection as sel
 from . import depth_replay as r, market_context as m, paper_execution as p
-from . import liquidity_spreads as fees
+from . import liquidity_spreads as fees, banknifty_position_sizing as sizing
 
 VERSION = "banknifty_execution_matrix_v1"
 CLOCKS = ("09:30", "10:30", "11:30", "12:30", "13:30", "14:30", "15:00")
@@ -56,7 +56,23 @@ def _candidate(kind, books, capital, lots, slippage):
                       "bid": b["bid"], "ask": b["ask"]} for b in books]}
 
 
-def select_at(db, decision, capital, lots, slippage):
+def _risk_candidate(kind,books,decision,capital,max_lots,slippage,risk_budget):
+    strategy="LONG_OPTION" if kind.startswith("long_") else kind
+    size=sizing.choose(strategy,books,decision,capital=capital,max_modeled_loss=risk_budget,
+                       max_lots=max_lots,participation_pct=PARTICIPATION,
+                       slippage_bps=slippage,fixed_fee_per_side=FEE,
+                       max_book_age=sel.MAX_BOOK_AGE)
+    if not size["selected_lots"]:
+        return None
+    return {"kind":kind,"strategy":strategy,"lots":size["selected_lots"],
+            "predecision_risk_proxy_inr":size["selected_budget"]["modeled_loss_proxy_inr"],
+            "sizing":size,
+            "legs":[{"identity":b["identity"],"terms":list(terms(b)),
+                     "known_utc":b["received_utc"],"book_sha256":b["digest"],
+                     "bid":b["bid"],"ask":b["ask"]} for b in books]}
+
+
+def select_at(db, decision, capital, lots, slippage, *, risk_budget=None):
     """Use only the contemporaneous chain and verified fresh original depth."""
     if not m._exists(db, "option_chain_observations") or not m._exists(db, "live_depth_books"):
         return [], "source_tables_unavailable"
@@ -84,17 +100,35 @@ def select_at(db, decision, capital, lots, slippage):
     for side, long_kind, vertical in (("CE", "long_ce", "bull_call_debit"),
                                       ("PE", "long_pe", "bear_put_debit")):
         books = by_side[side]
-        long = next((b for b in books if _candidate(long_kind, [b], capital, lots, slippage)), None)
-        if long is None:
-            continue
-        candidates.append(_candidate(long_kind, [long], capital, lots, slippage))
-        hedges = [b for b in books if b["expiry"] == long["expiry"] and
-                  b["lot_size"] == long["lot_size"] and
-                  (b["strike"] > long["strike"] if side == "CE" else b["strike"] < long["strike"])]
-        for hedge in sorted(hedges, key=lambda b: (abs(b["strike"]-long["strike"]), b["spread_bps"], b["identity"])):
-            candidate = _candidate(vertical, [long, hedge], capital, lots, slippage)
-            if candidate:
-                candidates.append(candidate)
+        if risk_budget is None:
+            # Preserve the original fixed-lot comparator exactly.
+            long = next((b for b in books if _candidate(long_kind,[b],capital,lots,slippage)),None)
+            if long is None:
+                continue
+            candidates.append(_candidate(long_kind,[long],capital,lots,slippage))
+            anchors=[long]
+        else:
+            for book in books:
+                candidate=_risk_candidate(long_kind,[book],decision,capital,lots,slippage,risk_budget)
+                if candidate:
+                    candidates.append(candidate)
+                    break
+            # A lower-net-debit vertical can be eligible even when the
+            # preferred standalone long exceeds the modeled loss budget.
+            anchors=books
+        spread=None
+        for long in anchors:
+            hedges=[b for b in books if b["expiry"]==long["expiry"] and b["lot_size"]==long["lot_size"]
+                    and (b["strike"]>long["strike"] if side=="CE" else b["strike"]<long["strike"])]
+            for hedge in sorted(hedges,key=lambda b:(abs(b["strike"]-long["strike"]),b["spread_bps"],b["identity"])):
+                if risk_budget is None:
+                    spread=_candidate(vertical,[long,hedge],capital,lots,slippage)
+                else:
+                    spread=_risk_candidate(vertical,[long,hedge],decision,capital,lots,slippage,risk_budget)
+                if spread:
+                    candidates.append(spread)
+                    break
+            if spread:
                 break
     for candidate in candidates:
         candidate.update(chain_sha256=digest, chain_known_utc=chain["received_utc"],
@@ -145,13 +179,19 @@ def scenario(db, candidate, decision, hold, delay, capital, slippage, now):
         if row and terms(row) != expected[identity]:
             return None, "first_book_contract_terms_changed"
         return row, error
+    risk_args={}
+    if "sizing" in candidate:
+        size=candidate["sizing"]
+        if size["selected_lots"]!=candidate["lots"] or size["capital_inr"]!=capital:
+            raise ValueError("Frozen sizing budget mismatch")
+        risk_args["max_modeled_loss"]=size["max_modeled_loss_inr"]
     replay = r.replay(strategy=candidate["strategy"], identities=list(expected),
                       decision_utc=p._iso(decision), lots=candidate["lots"],
                       capital=capital, hold_minutes=hold, latency_ms=delay,
                       window_seconds=WINDOW_SECONDS, max_skew_seconds=2,
                       participation_pct=PARTICIPATION, slippage_bps=slippage,
                       exit_decision=due, liquidate_by=deadline, fixed_fee_per_side=FEE,
-                      now=now, first_book=lookup)
+                      now=now, first_book=lookup, **risk_args)
     return {**replay, "cost_breakdown": breakdown(replay),
             "hold_minutes_requested": hold, "forced_exit_clock_capped": due < decision+timedelta(minutes=hold)}
 
@@ -185,13 +225,16 @@ def summarize(cases):
     return summary
 
 
-def run(db, dates, *, capital=100000., lots=1, slippage=SLIPPAGE, now=None, progress=None):
+def run(db, dates, *, capital=100000., lots=1, slippage=SLIPPAGE, risk_budget=None, now=None, progress=None):
     now = now or datetime.now(timezone.utc)
     p._check(capital,1000,1e7,"capital")
     p._check(slippage,0,100,"adverse slippage")
-    if type(lots) is not int or not 1<=lots<=3 or not 1<=len(dates)<=10 or len(set(dates))!=len(dates):
-        raise ValueError("Choose 1–10 distinct completed sessions and 1–3 fixed lots")
-    cases=[]; decisions=[]
+    if risk_budget is not None:
+        p._check(risk_budget,0,capital,"per-position modeled loss budget")
+    limit=3 if risk_budget is None else sizing.MAX_LOTS
+    if type(lots) is not int or not 1<=lots<=limit or not 1<=len(dates)<=10 or len(set(dates))!=len(dates):
+        raise ValueError("Choose 1–10 distinct completed sessions and bounded whole lots")
+    cases=[]; decisions=[]; selected_sizes=Counter()
     for day in sorted(dates):
         d=date.fromisoformat(day)
         if d.weekday()>=5 or d>=now.astimezone(p.IST).date():
@@ -199,10 +242,12 @@ def run(db, dates, *, capital=100000., lots=1, slippage=SLIPPAGE, now=None, prog
         if progress:progress("EXECUTION MATRIX "+day)
         for clock in CLOCKS:
             decision=datetime.combine(d,time.fromisoformat(clock),p.IST).astimezone(timezone.utc)
-            candidates,state=select_at(db,decision,capital,lots,slippage)
+            candidates,state=(select_at(db,decision,capital,lots,slippage) if risk_budget is None else
+                              select_at(db,decision,capital,lots,slippage,risk_budget=risk_budget))
             decisions.append({"date":day,"clock_ist":clock,"state":state,
                               "candidate_kinds":[x["kind"] for x in candidates]})
             for candidate in candidates:
+                selected_sizes[str(candidate["lots"]) if "lots" in candidate else str(lots)]+=1
                 key=day+":"+clock+":"+candidate["kind"]
                 for hold in HOLDS:
                     for delay in DELAYS:
@@ -213,7 +258,11 @@ def run(db, dates, *, capital=100000., lots=1, slippage=SLIPPAGE, now=None, prog
     return {"version":VERSION,"state":"conditional_execution_sensitivity" if completed else "insufficient_observed_quote_windows",
             "dates":sorted(dates),"clocks_ist":list(CLOCKS),"holds_minutes":list(HOLDS),
             "delays_ms":list(DELAYS),"window_seconds":WINDOW_SECONDS,"liquidate_by_ist":"15:20",
-            "capital_inr":capital,"fixed_lots":lots,"fixed_total_fee_per_leg_side_inr":FEE,
+            "capital_inr":capital,"fixed_lots":lots if risk_budget is None else None,
+            "sizing_mode":"fixed_lots" if risk_budget is None else "predecision_modeled_risk_budget",
+            "max_lots":lots,"max_modeled_loss_per_position_inr":risk_budget,
+            "selected_lot_counts_by_candidate":dict(selected_sizes),
+            "fixed_total_fee_per_leg_side_inr":FEE,
             "slippage_bps":slippage,"depth_participation_pct":PARTICIPATION,
             "selected_decisions":sum(bool(x["candidate_kinds"]) for x in decisions),
             "decision_states":dict(Counter(x["state"] for x in decisions)),
@@ -225,5 +274,9 @@ def run(db, dates, *, capital=100000., lots=1, slippage=SLIPPAGE, now=None, prog
                        "are not zero P&L, and no overnight fill is invented. The Rs 30 fee is a modeling "
                        "assumption per executed leg side, not actual statutory/broker fees. "
                        "A spread's displayed simultaneous fills and funding proxy do not certify actual margin, "
-                       "market impact or sequential legging. No actual orders or live promotion."),
+                       "market impact or sequential legging. In risk-budget mode, lots are chosen "
+                       "at decision time with current displayed roundtrip depth, separate gross buy "
+                       "funding and modeled loss caps including exit fee reserve. Frozen lots are "
+                       "conditionally rechecked on the first delayed book; a rejection is not a "
+                       "real order cancellation or guaranteed maximum realized loss. No actual orders or live promotion."),
             "broker_orders_enabled":False,"actual_fills_observed":False,"trade_qualified":False}
