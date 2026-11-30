@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react'
 import ResearchPlot from './ResearchPlots'
+import {indiaDate,indiaStoredDay,indiaStamp} from './indiaMarketClock'
 import SessionCoverageAudit from './SessionCoverageAudit'
 import './operations-closeout.css'
 import {marketApi,readableError} from './tradingCockpitApi'
@@ -7,10 +8,10 @@ import {marketApi,readableError} from './tradingCockpitApi'
 type Source={id:string;label:string;unit:string;state:string;first:string|null;last:string|null;time_basis:string;count:number|null}
 type Activity={source:string;label:string;unit:string;time_basis:string;start:string;end:string;checked_utc:string;state:string;detail:string;note:string;rows:{date:string;count:number;instruments:number}[]}
 const canonical=new Set(['daily_closes','constituent_quotes','constituent_derivative_quote','constituent_derivative_oi','live_ticks','live_minute_bars','option_quote','option_oi','option_chain','live_depth_books','depth_features','sector_history','prospective_signals'])
-const isoDay=(s:string|null)=>s&&/^\d{4}-\d{2}-\d{2}/.test(s)?s.slice(0,10):null
+const isoDay=indiaStoredDay
 const epoch=(s:string|null)=>{const d=isoDay(s);return d===null?NaN:Date.parse(d+'T00:00:00Z')}
 const dayString=(n:number)=>new Date(n).toISOString().slice(0,10)
-const today=()=>new Date().toISOString().slice(0,10)
+const today=()=>indiaDate()
 const fmt=(n:number)=>n.toLocaleString('en-IN')
 
 export default function MarketInventoryCharts({sources,onChoose}:{sources:Source[];onChoose:(id:string)=>void}){
@@ -41,7 +42,7 @@ export default function MarketInventoryCharts({sources,onChoose}:{sources:Source
  const populated=shown?.rows.filter(r=>r.count>0).length??0
  const max=shown?Math.max(1,...shown.rows.map(r=>r.count)):1
  return <section className="mi-visuals" aria-label="Market data coverage and activity charts">
-   <header><h3>Observed coverage timeline</h3><p className="mi-caption">Endpoints show stored first and last calendar dates across inspected sources. Dashed connections do not certify continuity; different timestamp bases and overlapping receipts are kept separate.</p></header>
+   <header><h3>Observed coverage timeline</h3><p className="mi-caption">Endpoints show first and last Indian calendar dates for timezone-aware observations; date-only source values are preserved. Dashed connections do not certify continuity; different timestamp bases and overlapping receipts are kept separate.</p></header>
    {!valid.length?<p className="mi-caption">No inspected source has valid stored endpoints yet.</p>:<div className="mi-timeline">
      <div className="mi-timeline-axis"><span>{dayString(earliest)}</span><span>{dayString(latest)}</span></div>
      {valid.map(s=>{const left=100*(epoch(s.first)-earliest)/span,right=100*(epoch(s.last)-earliest)/span;return <button key={s.id} type="button" className="mi-timeline-row" onClick={()=>onChoose(s.id)} aria-label={'Inspect timeline '+s.label+' '+isoDay(s.first)+' to '+isoDay(s.last)}>
@@ -55,10 +56,10 @@ export default function MarketInventoryCharts({sources,onChoose}:{sources:Source
      {error&&<p role="alert" className="mi-error">{error}</p>}
      {shown&&shown.state!=='stored'&&<p role="status" className="mi-caption">{shown.detail} Counts are unavailable.</p>}
      {shown?.state==='stored'&&<><div className="mi-activity-summary"><span><strong>{fmt(shown.rows.reduce((n,r)=>n+r.count,0))}</strong> {shown.unit}</span><span><strong>{populated} / {shown.rows.length}</strong> calendar days with records</span><span>{shown.time_basis}</span></div>
-       <ResearchPlot provenance="historical" plot={{kind:'bar2d',title:shown.label+' · daily stored records',x_label:'Stored calendar date',y_label:shown.unit,x:shown.rows.map(r=>r.date),traces:[{name:shown.unit,y:shown.rows.map(r=>r.count)}]}}/>
-       <ResearchPlot provenance="historical" plot={{kind:'bar2d',title:shown.label+' · daily instrument coverage',x_label:'Stored calendar date',y_label:'Distinct instruments',x:shown.rows.map(r=>r.date),traces:[{name:'Distinct instruments',y:shown.rows.map(r=>r.instruments)}]}}/>
+       <ResearchPlot provenance="historical" plot={{kind:'bar2d',title:shown.label+' · daily stored records',x_label:'Calendar date (IST for timestamped records)',y_label:shown.unit,x:shown.rows.map(r=>r.date),traces:[{name:shown.unit,y:shown.rows.map(r=>r.count)}]}}/>
+       <ResearchPlot provenance="historical" plot={{kind:'bar2d',title:shown.label+' · daily instrument coverage',x_label:'Calendar date (IST for timestamped records)',y_label:'Distinct instruments',x:shown.rows.map(r=>r.date),traces:[{name:'Distinct instruments',y:shown.rows.map(r=>r.instruments)}]}}/>
        <h4>Calendar activity heatmap</h4><div className="mi-calendar" role="group" aria-label="Stored calendar day activity">{shown.rows.map(r=><div key={r.date} title={r.date+': '+fmt(r.count)+' '+shown.unit} aria-label={r.date+': '+fmt(r.count)+' '+shown.unit} className={r.count?'mi-calendar-active':''} style={r.count?{background:'rgba(245,197,66,'+(0.14+0.75*Math.sqrt(r.count/max))+')'}:{}}><span>{r.date.slice(5)}</span><strong>{fmt(r.count)}</strong></div>)}</div>
-       <p className="mi-caption">{shown.note} Weekend, holiday, not-yet-tracked and missing market-session distinctions require a verified exchange calendar and expected subscription scope. Checked {shown.checked_utc}.</p></>}
+       <p className="mi-caption">{shown.note} Weekend, holiday, not-yet-tracked and missing market-session distinctions require a verified exchange calendar and expected subscription scope. Checked {indiaStamp(shown.checked_utc)}.</p></>}
    </div>
    <SessionCoverageAudit sources={sources}/>
  </section>
