@@ -360,7 +360,9 @@ def candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,pro
         trace.append({"epoch":epoch,"batch_loss":{k:v/len(tr) for k,v in sums.items()},
                       "mean_gradient_norm_before_clip":grad_sum/len(tr),
                       "fit_fixed_probe":train_metrics,"early":early_metrics,"mean_early_sign_brier":brier})
-        progress(f"DIAGNOSTIC {mode} seed={seed} epoch {epoch}/{epochs} fit_sign={sums['sign']/len(tr):.6f} early_sign_brier={brier:.6f}")
+        accuracy=float(np.mean([x["accuracy"] for x in early_metrics.values()]))
+        fit_accuracy=float(np.mean([x["accuracy"] for x in train_metrics.values()]))
+        progress(f"DIAGNOSTIC {mode} seed={seed} epoch {epoch}/{epochs} fit_sign={sums['sign']/len(tr):.6f} fit_acc={fit_accuracy:.4f} early_acc={accuracy:.4f} early_sign_brier={brier:.6f} grad={grad_sum/len(tr):.5g}")
         if brier<best_brier-1e-7:
             best_brier=brier;best_epoch=epoch
             best={k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
@@ -370,7 +372,7 @@ def candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,pro
     conflict_end=gradient_conflict(torch,model,prepared,data,gradient_rows,device)
     cp=predict(torch,model,prepared,cal,device,batch)
     sp=predict(torch,model,prepared,score,device,batch)
-    result={}
+    result={};predictions={}
     for k,h in enumerate(data["horizons"]):
         cm=data["observed_by_horizon"][cal,k]&(data["classes_by_horizon"][cal,k]!=1)
         sm=data["observed_by_horizon"][score,k]&(data["classes_by_horizon"][score,k]!=1)
@@ -379,6 +381,7 @@ def candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,pro
         fit=material_rows(data,tr,k)
         p,params=custom.calibrate(cp[cm,k],y[ca],data["days"][ca],sp[sm,k])
         prior=v5.clock_prior(data["minutes"],data["days"],y,fit,sc)
+        predictions[str(h)]=(sc,p)
         result[str(h)]={"raw":direction_metrics(expit(sp[sm,k]),y[sc],data["days"][sc]),
                         "calibrated":direction_metrics(p,y[sc],data["days"][sc]),
                         "clock_prior":direction_metrics(prior,y[sc],data["days"][sc]),
@@ -387,7 +390,19 @@ def candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,pro
                         "descriptive_strata":direction_strata(data,sc,k,p,tr)}
     return {"mode":mode,"seed":seed,"best_epoch":best_epoch,"trace":trace,
             "gradient_conflict_at_initialization":conflict_start,"gradient_conflict_at_selected_epoch":conflict_end,
-            "historical_score":result}
+            "historical_score":result},predictions
+
+
+def paired_objectives(data,joint,direction):
+    """Negative paired Brier difference favors direction-only, same rows."""
+    out={}
+    for k,h in enumerate(data["horizons"]):
+        a,p=joint[str(h)];b,q=direction[str(h)]
+        if not np.array_equal(a,b):
+            raise ValueError("Candidate scoring rows differ")
+        y=(data["classes_by_horizon"][a,k]==2).astype(int)
+        out[str(h)]=d.m.paired_day_interval((q-y)**2-(p-y)**2,data["days"][a])
+    return out
 
 
 def run(root,manifest_path,audit_path,checkpoint_path,*,device_name,threads,batch,steps,count,epochs,seeds,progress=print):
@@ -437,15 +452,18 @@ def run(root,manifest_path,audit_path,checkpoint_path,*,device_name,threads,batc
         prepared=custom.prepare_inputs(data,tr)
         config=config_from(prepared,horizons,ck["architecture"]["width"])
         tiny=memorization(torch,config,data,prepared,tr,horizons.index(15),device,steps,count,progress)
-        comparisons=[]
+        comparisons=[];paired=[]
         for seed in seeds:
+            preds={}
             for mode in ("joint","direction_only"):
-                comparisons.append(candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,progress))
+                record,pred=candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,progress)
+                comparisons.append(record);preds[mode]=pred
+            paired.append({"seed":seed,"direction_only_minus_joint_brier":paired_objectives(data,preds["joint"],preds["direction_only"])})
     report={"version":VERSION,"state":"historical_diagnostic_only","device":str(device),
             "checkpoint_sha256":original["checkpoint_sha256"],"manifest_sha256":mhash,"audit_sha256":ahash,
             "source_evidence_matches_original":json.dumps(source,sort_keys=True)==json.dumps(original.get("source_evidence"),sort_keys=True),
             "source_evidence":source,"original_checkpoint_audit":audit_result,
-            "memorization":tiny,"controlled_split":split,"comparisons":comparisons,
+            "memorization":tiny,"controlled_split":split,"comparisons":comparisons,"paired_objectives":paired,
             "excluded_dates":parts[2],"reused_old_validation_not_used_for_new_candidates":True,
             "trade_qualified":False,"provider_requests":0,"broker_orders_enabled":False,
             "limitations":["All scoring is historical development; no independent market holdout.",
@@ -461,7 +479,7 @@ def run(root,manifest_path,audit_path,checkpoint_path,*,device_name,threads,batc
              "checkpoint":{name:{h:{k:x[k] for k in ("raw","calibrated","calibration_slope","raw_logit_std")} for h,x in r["horizons"].items()} for name,r in audit_result["partitions"].items()},
              "coverage_by_year":{year:{"mean_available_banks":r["mean_available_banks"],"group_support":r["group_support"]}
                                  for year,r in audit_result["feature_coverage_by_year"].items()},
-             "memorization":tiny,"comparisons":[{"mode":x["mode"],"seed":x["seed"],"best_epoch":x["best_epoch"],
+             "memorization":tiny,"paired_objectives":paired,"comparisons":[{"mode":x["mode"],"seed":x["seed"],"best_epoch":x["best_epoch"],
                  "historical_score":{h:{k:r[k] for k in ("raw","calibrated","clock_prior","calibrated_minus_prior","calibration")} for h,r in x["historical_score"].items()},
                  "gradient_conflict_at_selected_epoch":x["gradient_conflict_at_selected_epoch"]} for x in comparisons]}
     progress("DIAGNOSTIC RESULTS "+json.dumps(compact,indent=2,allow_nan=False))
