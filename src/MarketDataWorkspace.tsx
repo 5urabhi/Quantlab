@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import './market-data-workspace.css'
 import ResearchPlot from './ResearchPlots'
+import {indiaDate,indiaYearsAgo,shiftIndiaDay} from './indiaMarketClock'
 import DhanRenewalPanel from './DhanRenewalPanel'
 import './operations-closeout.css'
 
@@ -67,29 +68,10 @@ const modeNames:Record<Selection,string>={
   all_nse:'All NSE stocks',all_bse:'All BSE stocks'
 }
 const stepLabels = ['Choose data','Check requirements','Download & prepare'] as const
-const today = ()=>{
-  const d = new Date()
-  d.setMinutes(d.getMinutes()-d.getTimezoneOffset())
-  return d.toISOString().slice(0,10)
-}
-const yearsAgo = (years:number)=>{
-  const d=new Date()
-  d.setFullYear(d.getFullYear()-years)
-  d.setMinutes(d.getMinutes()-d.getTimezoneOffset())
-  return d.toISOString().slice(0,10)
-}
-const nextDay=(value:string)=>{
-  const d=new Date(value+'T12:00:00Z')
-  if(!Number.isFinite(d.getTime()))return ''
-  d.setUTCDate(d.getUTCDate()+1)
-  return d.toISOString().slice(0,10)
-}
-const previousDay=(value:string)=>{
-  const d=new Date(value+'T12:00:00Z')
-  if(!Number.isFinite(d.getTime()))return ''
-  d.setUTCDate(d.getUTCDate()-1)
-  return d.toISOString().slice(0,10)
-}
+const today = ()=>indiaDate()
+const yearsAgo = (years:number)=>indiaYearsAgo(years)
+const nextDay=(value:string)=>shiftIndiaDay(value,1)
+const previousDay=(value:string)=>shiftIndiaDay(value,-1)
 const fmt=(n:number)=>Number(n||0).toLocaleString('en-US')
 const statusLabel=(s:string)=>s.replaceAll('_',' ')
 const symbolList=(raw:string)=>Array.from(new Set(
@@ -778,7 +760,7 @@ export default function MarketDataWorkspace({initialPage='get',activePage,integr
       </section>}
     </div>}
     {page==='datasets'&&<>
-      {integrated&&<Suspense fallback={<p role="status">Loading saved market coverage…</p>}><MarketInventory onAcquire={()=>{setSelection('banknifty_pit');setFromDate(new Date(Date.now()-365*86400000).toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'}));setThroughDate(new Date(Date.now()-86400000).toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'}));setInterval('1');setModelId('');setModelDataset('');setAllowPartial(false);setConfirmBulk(false);setStage(1);goPage('get')}} onReplay={onReplay} onModels={()=>{onSelectDataset('dhan_shared');onOpenModels()}}/></Suspense>}
+      {integrated&&<Suspense fallback={<p role="status">Loading saved market coverage…</p>}><MarketInventory onAcquire={()=>{setSelection('banknifty_pit');setFromDate(shiftIndiaDay(indiaDate(),-365));setThroughDate(shiftIndiaDay(indiaDate(),-1));setInterval('1');setModelId('');setModelDataset('');setAllowPartial(false);setConfirmBulk(false);setStage(1);goPage('get')}} onReplay={onReplay} onModels={()=>{onSelectDataset('dhan_shared');onOpenModels()}}/></Suspense>}
       <section className="mdw-card">
       <div className="mdw-section-top"><div><span className="mdw-kicker">ONE MARKET LIBRARY</span>
         <h3>{integrated?'Equity universes and sectors':"Everything you've collected"}</h3>
