@@ -63,7 +63,9 @@ class FeatureGroupsTests(TestCase):
         pv,pt,n=a.fit_predict(data,("A",),tr,va,te)
         self.assertEqual(n,3)
         self.assertTrue(np.isfinite(pt).all())
-        np.testing.assert_allclose(pt.sum(axis=1),1.)
+        self.assertEqual(pt.dtype,np.float64)
+        self.assertTrue((pt>=0).all())
+        np.testing.assert_allclose(pt.sum(axis=1),1.,rtol=0.,atol=1e-12)
         # Changing only evaluation features cannot change validation predictions.
         X[te]+=999
         pv2,_,_=a.fit_predict(data,("A",),tr,va,te)

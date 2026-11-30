@@ -249,7 +249,14 @@ def fit_predict(data,groups,tr,va,te):
                 model.partial_fit(hist.scaled(get,rows,fit),data["y"][rows],
                                   classes=np.arange(3),sample_weight=weights[rows])
         def predict(rows):
-            return np.concatenate([model.predict_proba(hist.scaled(get,r,fit)) for r in hist.batches(rows)])
+            # sklearn can return float32 probabilities. Convert to float64
+            # and normalize once before computing probability metrics.
+            prob=np.concatenate([model.predict_proba(hist.scaled(get,r,fit))
+                                 for r in hist.batches(rows)]).astype(np.float64)
+            total=prob.sum(axis=1,keepdims=True)
+            if not np.isfinite(prob).all() or np.any(prob<0) or np.any(total<=0):
+                raise ValueError("Invalid predicted class probabilities")
+            return prob/total
         return predict(va),predict(te),int(fit["keep"].sum())
 
 
