@@ -1,0 +1,42 @@
+# BankNIFTY next reference-data lane
+
+This branch is deliberately separate from the running V4 benchmark. It
+reads existing receipts and saved audits. It does not alter the original
+price cache, model grid, training manifests, or trading routes.
+
+- Calendar: initial cash-market holiday circulars for 2021–2026 and selected
+  amendments. Scheduled closures are candidates until reconciled with
+  observations; conflicts stay visible. Weekend full-length budget sessions
+  are distinguished from Muhurat. The registry is NOT an exhaustive
+  realized calendar, nor a historical derivatives session clock.
+- Final FO UDiFF: retain original cash-independent local ZIP/CSV, exact
+  BANKNIFTY option/future descriptor, original and actual expiry, exchange
+  instrument ID, settlement price, volume, OI, reported lot quantity.
+  No inferred legacy format, volume-unit conversion, settlement cash flow,
+  option execution price, or Dhan rolling-strike mapping.
+- Corporate actions: retain original NSE CSV and raw purpose, ex-date,
+  candidate event tags. Unknown announcement timestamps and economic terms
+  remain unknown; this intake does not apply a price adjustment.
+- Monthly weights: inventory existing receipts and publication support.
+- Global context: optional read-only database inventory.
+- Cash reference: inventory last 45 calendar days; the existing cash
+  reconciliation CLI can import and compare originals.
+
+Example from a detached/isolated worktree using the original shared root:
+
+```bash
+"$ROOT/.venv/bin/python" -m scripts.audit_banknifty_reference_data \
+    --shared-root "$ROOT" \
+    --underlying-report "$ROOT/results/banknifty_underlying_audit_b16fbb9b53db4d4fb536106c571cb5b5.json"
+```
+
+For an authorized local original FO ZIP (one per date), place it in a
+dedicated directory and pass `--fo-directory PATH --confirm-reviewed`.
+For NSE Equity Corporate Actions original CSV, pass `--action-csv PATH`
+(repeatable). The inventory shows missing observed regular FO dates in the
+last year of the supplied audit. No bulk website acquisition is performed.
+
+Remaining: actual FO and action imports, cross-check FO minute and OI units,
+official announcement provenance, complete realized calendar, historical
+price adjustment audit, weight estimation and independent publication
+evidence. Never call absence of a report proof of zero events.
