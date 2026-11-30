@@ -20,6 +20,7 @@ from scripts import benchmark_banknifty_feature_groups as fg
 from scripts import benchmark_banknifty_v5 as v5
 from scripts import benchmark_market_dynamics as d
 from scripts import market_dynamics_history as hist
+from scripts import v5_input_fingerprint as fp
 from workstation_api import service
 
 VERSION = "banknifty_custom_market_dynamics_v5_1"
@@ -274,12 +275,13 @@ def train_network(data, splits, *, epochs, batch, width, threads, device_name, p
         if not all(np.isfinite(v).all() for v in result.values()):
             raise RuntimeError("Nonfinite custom V5 prediction")
         return result
+    input_fingerprint=fp.fingerprint(data,{k:splits[k] for k in ("fit","early","calibration","retrospective")},prepared)
     checkpoint={"model":best,"architecture":config,"history_steps":HISTORY,"stride_minutes":STRIDE,
                 "target_scale_bps":TARGET_SCALE,"barrier_bps":BARRIER_BPS,
                 "feature_groups":data["names"],"bank_identities":data["bank_identities_frozen_before_first_fold"],
                 "pattern_features":list(v5.PATTERN_NAMES),
                 "normalizers":{k:{name:value.tolist() for name,value in f.items()} for k,f in prepared[4].items()},
-                "bank_known":prepared[5].tolist()}
+                "bank_known":prepared[5].tolist(),"input_fingerprint":input_fingerprint}
     return checkpoint,log,best_epoch,tr,cal,score,predict(cal),predict(score),str(device)
 
 
@@ -429,7 +431,7 @@ def run(root,manifest_path,audit_path,*,horizons,epochs,batch,width,threads,devi
             "device":actual_device,"architecture":checkpoint["architecture"],"training_log":log,
             "parameter_count":sum(x.numel() for x in checkpoint["model"].values()),
             "best_epoch":best,"split_dates":split,"manifest_sha256":mhash,"underlying_audit_sha256":ahash,
-            "source_evidence":source,"results":results,"checkpoint_sha256":digest,
+            "source_evidence":source,"input_fingerprint":checkpoint["input_fingerprint"],"results":results,"checkpoint_sha256":digest,
             "checkpoint":"checkpoint.pt","calibrators":calibrators,
             "horizons_minutes":list(horizons),"barrier_bps":BARRIER_BPS,
             "decision_stride_minutes":STRIDE,"entry_delay_minutes":d.DELAY,
