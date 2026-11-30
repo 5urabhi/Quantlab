@@ -5,7 +5,7 @@ from unittest import TestCase,skipUnless
 import numpy as np
 from scripts import benchmark_v5_global_ablation as ab
 from scripts import v5_input_fingerprint as fp
-from test_banknifty_custom_v5_diagnostics import LearningDiagnosticDataTests
+import test_banknifty_custom_v5_diagnostics as fixtures
 
 
 class GlobalAblationTests(TestCase):
@@ -21,7 +21,7 @@ class GlobalAblationTests(TestCase):
         self.assertFalse(set(a["score"])&set(b["score"]))
 
     def test_content_fingerprint_changes_only_when_slice_changes(self):
-        data=LearningDiagnosticDataTests.example_data()
+        data=fixtures.LearningDiagnosticDataTests.example_data()
         days=np.unique(data["days"]).tolist()
         split={"fit":days[:80]}
         first=fp.fingerprint(data,split)
@@ -34,7 +34,7 @@ class GlobalAblationTests(TestCase):
         self.assertNotEqual(fp.array_digest(x),fp.array_digest(np.nan_to_num(x)))
 
     def test_domestic_ablation_removes_values_and_masks_only(self):
-        data=LearningDiagnosticDataTests.example_data()
+        data=fixtures.LearningDiagnosticDataTests.example_data()
         prepared=ab.custom.prepare_inputs(data,np.arange(240))
         domestic=ab.domestic_inputs(prepared)
         self.assertGreater(np.abs(prepared[0]["global_features"]).sum(),0)
@@ -52,7 +52,7 @@ class GlobalAblationTests(TestCase):
         self.assertEqual([k for k in a if a[k]!=b[k]],["packed/global_features"])
 
     def test_paired_scores_are_order_matched_and_disjoint(self):
-        data=LearningDiagnosticDataTests.example_data()
+        data=fixtures.LearningDiagnosticDataTests.example_data()
         a=np.flatnonzero(data["classes_by_horizon"][:,0]!=1)[:80]
         b=np.flatnonzero(data["classes_by_horizon"][:,0]!=1)[80:160]
         def pair(rows):
@@ -70,7 +70,7 @@ class GlobalAblationTests(TestCase):
     def test_actual_joint_training_with_and_without_global(self):
         import torch
         torch.set_num_threads(1)
-        data=LearningDiagnosticDataTests.example_data()
+        data=fixtures.LearningDiagnosticDataTests.example_data()
         dates=np.unique(data["days"]).tolist()
         split=ab.diag.diagnostic_split((dates,[],[]))
         tr=ab.custom.rows_for(data,split["fit"])
