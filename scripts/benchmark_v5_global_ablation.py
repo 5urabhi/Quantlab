@@ -3,6 +3,7 @@
 Same train-only scaling, architecture, seeds, epochs, targets and score
 rows. Global ablation removes both numerical values and availability masks.
 Two chronological development folds, no original validation/evaluation data.
+Optional masked cross-bank pretraining comparison (both arms domestic).
 No provider requests, trading, or production model promotion.
 """
 import argparse
@@ -21,6 +22,7 @@ from scripts import market_dynamics_history as hist
 from scripts import train_banknifty_custom_v5 as custom
 from scripts import diagnose_banknifty_custom_v5 as diag
 from scripts import v5_input_fingerprint as fp
+from scripts import v5_masked_pretraining as ssl
 from workstation_api import service
 
 VERSION="custom_v5_repaired_global_ablation_v1"
@@ -78,11 +80,14 @@ def combine_pairs(data,pairs):
     return result
 
 
-def run(root,manifest_path,audit_path,*,device_name,threads,batch,epochs,width,count,seeds,progress=print):
+def run(root,manifest_path,audit_path,*,device_name,threads,batch,epochs,width,count,seeds,pretrain_epochs=0,progress=print):
     if not 1<=threads<=4 or not 16<=batch<=256 or not 1<=epochs<=15 or width not in (64,96,128):
         raise ValueError("Invalid bounded ablation settings")
     if not 1<=len(seeds)<=3 or len(set(seeds))!=len(seeds) or any(not 0<=s<2**32 for s in seeds):
         raise ValueError("Select one to three distinct seeds")
+    if not 0<=pretrain_epochs<=10:raise ValueError("Use 0..10 pretraining epochs")
+    arms=("scratch_domestic","pretrained_domestic") if pretrain_epochs else ARMS
+    difference_key="pretrained_minus_scratch_brier" if pretrain_epochs else "global_minus_domestic_brier"
     if not (root/"data").is_dir():raise ValueError("Shared data unavailable")
     torch,_=d.seq._torch()
     torch.set_num_threads(threads)
@@ -108,16 +113,18 @@ def run(root,manifest_path,audit_path,*,device_name,threads,batch,epochs,width,c
     custom.attach_passage(data,index)
     source["all_global"]=archive.evidence
     source["all_global"]["factor_receipt_hashes"]=sorted(archive.receipts)
-    out=root/"results"/("banknifty_v5_global_ablation_"+uuid.uuid4().hex+".json")
+    prefix="banknifty_v5_masked_pretraining_" if pretrain_epochs else "banknifty_v5_global_ablation_"
+    out=root/"results"/(prefix+uuid.uuid4().hex+".json")
     out.parent.mkdir(parents=True,exist_ok=True)
-    report={"version":VERSION,"state":"running","device":str(device),"manifest_sha256":mhash,
+    report={"version":"custom_v5_masked_pretraining_v1" if pretrain_epochs else VERSION,"state":"running","device":str(device),"manifest_sha256":mhash,
             "audit_sha256":ahash,"source_evidence":source,"horizons":list(HORIZONS),
-            "seeds":list(seeds),"excluded_from":str(stop),"original_evaluation_from":parts[2][0],
+            "seeds":list(seeds),"pretrain_epochs":pretrain_epochs,"arms":list(arms),"excluded_from":str(stop),"original_evaluation_from":parts[2][0],
             "folds":[],"pooled_by_seed":[],"provider_requests":0,"trade_qualified":False,
             "broker_orders_enabled":False,
             "limitations":["All score folds are historical development, not independent holdouts.",
                            "Later folds can fit or calibrate on earlier score dates, as in walk-forward research.",
-                           "This comparison removes all global inputs; it does not isolate each recovered factor.",
+                           ("Both arms receive identical domestic inputs; only the encoder initialization differs." if pretrain_epochs else
+                            "This comparison removes all global inputs; it does not isolate each recovered factor."),
                            "Archive publication assumptions differ from actual historical receipt certification.",
                            "Nominal paired day intervals are descriptive and not corrected for repeated experiments.",
                            "Conditional direction scores alone do not establish tradeability."]}
@@ -136,32 +143,39 @@ def run(root,manifest_path,audit_path,*,device_name,threads,batch,epochs,width,c
             full=custom.prepare_inputs(data,tr)
             domestic=domestic_inputs(full)
             cfg=diag.config_from(full,HORIZONS,width)
+            domestic_fp=fp.fingerprint(data,split,domestic)
+            fingerprints={arms[0]:domestic_fp,
+                          arms[1]:domestic_fp if pretrain_epochs else fp.fingerprint(data,split,full)}
             fold={"number":i,"split":split,"architecture":cfg,"coverage":global_coverage(data,split),
-                  "input_fingerprints":{"domestic_only":fp.fingerprint(data,split,domestic),
-                                        "repaired_global":fp.fingerprint(data,split,full)},
-                  "runs":[],"paired":[]}
+                  "input_fingerprints":fingerprints,"runs":[],"paired":[],"pretraining":[]}
             report["folds"].append(fold);save()
-            progress("FOLD "+str(i)+" INPUT SHA256 "+fold["input_fingerprints"]["repaired_global"]["sha256"])
+            progress("FOLD "+str(i)+" INPUT SHA256 "+fold["input_fingerprints"][arms[1]]["sha256"])
             for seed in seeds:
                 preds={}
-                for arm,prepared in (("domestic_only",domestic),("repaired_global",full)):
+                for arm,prepared in ((arms[0],domestic),(arms[1],domestic if pretrain_epochs else full)):
                     progress(f"FOLD {i}/{count} {arm} seed={seed}")
+                    initial=None
+                    if pretrain_epochs and arm==arms[1]:
+                        initial,pretraining=ssl.pretrain(torch,data,prepared,cfg,split,device,batch,
+                                                        pretrain_epochs,seed,progress)
+                        fold["pretraining"].append(pretraining);save()
                     record,pred=diag.candidate(torch,data,prepared,cfg,split,device,batch,epochs,
-                                               "joint",seed,lambda msg:progress(arm+" "+msg))
+                                               "joint",seed,lambda msg:progress(arm+" "+msg),initial_state=initial)
+                    del initial
                     fold["runs"].append({"arm":arm,**record})
                     preds[arm]=pred
                     save()
-                paired=combine_pairs(data,[(preds[ARMS[0]],preds[ARMS[1]])])
-                fold["paired"].append({"seed":seed,"global_minus_domestic_brier":paired})
-                pooled[seed].append((preds[ARMS[0]],preds[ARMS[1]]))
+                paired=combine_pairs(data,[(preds[arms[0]],preds[arms[1]])])
+                fold["paired"].append({"seed":seed,difference_key:paired})
+                pooled[seed].append((preds[arms[0]],preds[arms[1]]))
                 save()
                 progress("PAIRED "+json.dumps(fold["paired"][-1],indent=2,allow_nan=False))
             del full,domestic,prepared
-    report["pooled_by_seed"]=[{"seed":s,"global_minus_domestic_brier":combine_pairs(data,pairs)}
+    report["pooled_by_seed"]=[{"seed":s,difference_key:combine_pairs(data,pairs)}
                               for s,pairs in pooled.items()]
-    report["state"]="historical_ablation_complete"
+    report["state"]="historical_pretraining_comparison_complete" if pretrain_epochs else "historical_ablation_complete"
     save()
-    progress("SUMMARY "+json.dumps({"folds":[{"number":f["number"],"paired":f["paired"],
+    progress("SUMMARY "+json.dumps({"folds":[{"number":f["number"],"paired":f["paired"],"pretraining":f["pretraining"],
         "coverage":{k:{"mean_finite_fraction":v["mean_finite_fraction"],"never_observed_columns":v["never_observed_columns"]}
                     for k,v in f["coverage"].items()},
         "runs":[{"arm":r["arm"],"seed":r["seed"],"best_epoch":r["best_epoch"],
@@ -184,10 +198,11 @@ def main():
     p.add_argument("--width",type=int,default=96)
     p.add_argument("--folds",type=int,choices=(1,2),default=2)
     p.add_argument("--seeds",default="42")
+    p.add_argument("--pretrain-epochs",type=int,default=0,help="Compare scratch and masked pretrained domestic encoders instead of global ablation")
     a=p.parse_args()
     run(a.shared_root.resolve(),a.v4_manifest,a.underlying_report,device_name=a.device,
         threads=a.threads,batch=a.batch,epochs=a.epochs,width=a.width,count=a.folds,
-        seeds=tuple(int(s) for s in a.seeds.split(",")),progress=lambda s:print(s,flush=True))
+        seeds=tuple(int(s) for s in a.seeds.split(",")),pretrain_epochs=a.pretrain_epochs,progress=lambda s:print(s,flush=True))
 
 
 if __name__=="__main__":
