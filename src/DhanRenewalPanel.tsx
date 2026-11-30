@@ -22,7 +22,7 @@ async function request(enabled?:boolean):Promise<Renewal>{
   return await response.json() as Renewal
 }
 
-export default function DhanRenewalPanel({variant='cockpit'}:{variant?:'cockpit'|'data'}){
+export default function DhanRenewalPanel({variant='cockpit'}:{variant?:'cockpit'|'data'|'settings'}){
   const [state,setState]=useState<Renewal|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -42,9 +42,9 @@ export default function DhanRenewalPanel({variant='cockpit'}:{variant?:'cockpit'
     catch{setError('Could not save renewal consent. Check the local API and retry.')}
     finally{setBusy(false)}
   }
-  return <div className={variant==='data'?'mdw-connect-form':'tc-token-form'} aria-label="Automatic Dhan token renewal">
+  return <div className={variant==='settings'?'ql-dhan-renewal':variant==='data'?'mdw-connect-form':'tc-token-form'} aria-label="Automatic Dhan token renewal">
     <strong><ShieldCheck size={15}/> Automatic token renewal</strong>
-    <p className={variant==='data'?'mdw-footnote':'tc-muted'}>Enable once to renew an active Dhan Web token before it expires. The replacement stays in your private local configuration. No PIN or TOTP secret is stored.</p>
+    <p className={variant==='settings'?undefined:variant==='data'?'mdw-footnote':'tc-muted'}>Enable once to renew an active Dhan Web token before it expires. The replacement stays in your private local configuration. No PIN or TOTP secret is stored.</p>
     <p role="status">{state?(state.enabled?'Enabled':'Disabled')+' · '+(state.worker_running?'Worker running':'Worker offline'):'Checking local service…'}</p>
     {state&&<><p>{state.message}</p>
       {state.expires_at_utc&&<small>Expires: {stamp(state.expires_at_utc)}</small>}
@@ -53,7 +53,7 @@ export default function DhanRenewalPanel({variant='cockpit'}:{variant?:'cockpit'
       {state.wake_warning&&<p role="alert">{state.wake_warning}</p>}
     </>}
     {error&&<p role="alert">{error}</p>}
-    <button type="button" className={variant==='data'?'mdw-button secondary':undefined}
+    <button type="button" className={variant==='settings'?'ws-button primary':variant==='data'?'mdw-button secondary':undefined}
       disabled={!state||busy} onClick={()=>void configure(!state?.enabled)}>
       {busy?'Saving…':state?.enabled?'Disable automatic renewal':'Enable automatic renewal'}
     </button>
