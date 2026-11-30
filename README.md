@@ -459,6 +459,12 @@ Dhan is the existing read-only domestic provider; optional authorized Zerodha da
 
 The maintenance worker is bounded, resumable and respects recorder/storage pressure, live priority, token renewal, provider rate limits and cooldown. Do not run concurrent independent history writers. Earlier worklist reports two in-flight historical requests, minimum 0.35-second spacing and process-local rolling 24-hour 80,000-start budget; these are internal implementation settings, not a vendor-certified quota, and reset/accounting across restarts remains a gap. See current code for operative policy.
 
+### Automatic Dhan Web token renewal
+
+In Trading Cockpit → Setup / Connections (also in Data Center's provider authorization step), enable **Automatic token renewal** once and confirm token replacement. Use an active token generated in Dhan Web, verified and saved using the existing local connection form. The standalone API worker runs every five minutes even when all recorders are disarmed; it prefers a pre-open or off-hours renewal when due, and can renew within 30 minutes of expiry during market hours. Dhan's documented renewal endpoint invalidates the previous token; other applications sharing it may disconnect. Existing long-running QuantLab WebSocket feeds observe the in-process replacement and reconnect, and already-authorized data maintenance is notified after broker verification. A rotation can still interrupt an in-flight REST download or create a live-data gap; no historical depth or tick data is invented to fill gaps.
+
+The replacement is written to the existing private, gitignored `.env` (0600); manual updates and rotation share a local credential lock. The status API exposes only consent, worker state and timestamps, not credentials. Provider cooldowns are honored and transient network errors are distinguished from rejected or expired credentials. Keep one QuantLab backend running and the machine awake. Expired tokens, unsupported token origins, rejected renewal, or invalid private storage require local intervention. Automatic TOTP/PIN-based recovery is intentionally not enabled or stored. Provider reference: https://dhanhq.co/docs/v2/authentication/ . Validate the offline renewal tests and the actual broker's next successful rotation before relying on unattended collection.
+
 ### Domestic calendar and data preparation
 
     .venv/bin/python -m scripts.prepare_banknifty_data \
