@@ -256,7 +256,7 @@ export default function AutoDepthRecorder({onOpenSaved}:{
         moves outside prior coverage, no missing book is invented.</small>
     </div>
     <div className="ad-actions">
-      <div className="ad-armed-note"><label><input type="checkbox" disabled={busy||!state} checked={Boolean(state?.settings.allow_token_renewal)} onChange={e=>void changeRenewal(e.target.checked)}/> Automatic eligible Dhan-Web token renewal</label><small>Saved independently of recording. Changes apply even when recording is stopped. Expired or ineligible tokens require reauthorization in Connections.</small></div>
+      <div className="ad-armed-note"><label><input type="checkbox" disabled={busy||!state} checked={Boolean(state?.settings.allow_token_renewal)} onChange={e=>void changeRenewal(e.target.checked)}/> {armed?'Automatic eligible Dhan-Web token renewal':'Optional: automatically renew my still-valid Dhan-Web access token before it expires.'}</label><small>Saved independently of recording. Changes apply even when recording is stopped. Expired or ineligible tokens require reauthorization in Connections.</small></div>
       {!armed?<label className="ad-consent">
         <input type="checkbox" checked={armedConsent}
           onChange={e=>setArmedConsent(e.target.checked)}/>
