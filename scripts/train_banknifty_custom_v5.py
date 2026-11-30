@@ -120,7 +120,7 @@ def packed(x, fit):
     return np.concatenate((z,good),axis=-1).astype(np.float32)
 
 
-def prepare_inputs(data, fit_rows):
+def prepare_inputs(data, fit_rows, *, frozen=None):
     blocks = data["blocks"]
     n = len(data["bank_identities_frozen_before_first_fold"])
     bank = blocks["C"][:,:n*len(fg.BANK_FIELDS)].reshape(-1,n,len(fg.BANK_FIELDS))
@@ -129,11 +129,29 @@ def prepare_inputs(data, fit_rows):
     technical = np.column_stack((blocks["B"],blocks["A"][:,-1],blocks["C"][:,n*len(fg.BANK_FIELDS):],v5.pattern_features(data)))
     raw = blocks["A"][:,:fg.RAW_LOOKBACK*4].reshape(-1,fg.RAW_LOOKBACK,4)
     arrays = {"candle":raw,"technical":technical,"banks":numeric,"peers":blocks["E"],"global_features":blocks["F"]}
-    fits = {key:fit_normalizer(x,fit_rows) for key,x in arrays.items()}
+    if frozen is None:
+        fits = {key:fit_normalizer(x,fit_rows) for key,x in arrays.items()}
+    else:
+        if set(frozen["normalizers"]) != set(arrays):
+            raise ValueError("Checkpoint normalizer schema differs")
+        fits = {}
+        for key,x in arrays.items():
+            f=frozen["normalizers"][key]
+            if set(f)!={"mean","scale","known"}:
+                raise ValueError("Invalid checkpoint normalizer")
+            f={name:np.asarray(value,dtype=bool if name=="known" else np.float32)
+               for name,value in f.items()}
+            if any(v.shape!=(x.shape[-1],) for v in f.values()) or not (
+                np.isfinite(f["mean"]).all() and np.isfinite(f["scale"]).all()
+                and (f["scale"]>0).all()):
+                raise ValueError("Invalid checkpoint channel statistics")
+            fits[key]=f
     values = {key:packed(x,fits[key]) for key,x in arrays.items()}
     ix,hist_valid = history_indices(data["days"],data["minutes"])
     # Unknown bank channels never become available just because score data exists.
-    bank_known = valid[fit_rows].any(0)
+    bank_known = valid[fit_rows].any(0) if frozen is None else np.asarray(frozen["bank_known"],bool)
+    if bank_known.shape!=(n,):
+        raise ValueError("Invalid checkpoint bank mask")
     valid &= bank_known[None,:]
     return values,valid,ix,hist_valid,fits,bank_known
 
