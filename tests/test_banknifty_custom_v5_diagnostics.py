@@ -43,8 +43,40 @@ class LearningDiagnosticDataTests(TestCase):
         self.assertEqual(np.sum(y[rows]==2),32)
 
     def test_frozen_normalization_does_not_refit(self):
-        import inspect
-        self.assertIn("frozen",inspect.signature(diag.custom.prepare_inputs).parameters)
+        from unittest.mock import patch
+        data=self.example_data()
+        rows=np.arange(120)
+        original=diag.custom.prepare_inputs(data,rows)
+        frozen={"normalizers":{k:{n:v.tolist() for n,v in f.items()} for k,f in original[4].items()},
+                "bank_known":original[5].tolist()}
+        with patch.object(diag.custom,"fit_normalizer",side_effect=AssertionError("Must not refit")):
+            rebuilt=diag.custom.prepare_inputs(data,np.arange(120,180),frozen=frozen)
+        for key in original[0]:
+            np.testing.assert_array_equal(original[0][key],rebuilt[0][key])
+        np.testing.assert_array_equal(original[1],rebuilt[1])
+
+    @staticmethod
+    def example_data():
+        rng=np.random.default_rng(42)
+        dates=[str(date(2024,1,1)+timedelta(days=i)) for i in range(160)]
+        n=len(dates)*3
+        y=np.tile([0,1,2],160).reshape(n,1)
+        ret=np.where(y==2,10,np.where(y==0,-10,0)).astype(np.float32)
+        bank=rng.normal(0,.1,(n,2,11)).astype(np.float32)
+        bank[:,:,8:]=1.
+        return {"days":np.repeat(dates,3),"minutes":np.tile([14,19,24],160),"horizons":(15,),
+                "classes_by_horizon":y,"targets":np.stack((ret,np.maximum(ret,0)+2,np.maximum(-ret,0)+2),axis=-1),
+                "observed_by_horizon":np.ones((n,1),bool),"passage":y.copy(),
+                "passage_valid":np.ones((n,1),bool),"timing":np.full((n,1),.5,np.float32),
+                "bank_identities_frozen_before_first_fold":["x","y"],
+                "blocks":{"A":np.column_stack((rng.normal(0,.01,(n,60)),np.full(n,.1))).astype(np.float32),
+                          "B":rng.normal(0,.1,(n,2)).astype(np.float32),
+                          "C":np.column_stack((bank.reshape(n,22),rng.normal(0,.1,(n,6)))).astype(np.float32),
+                          "E":rng.normal(0,.1,(n,2)).astype(np.float32),
+                          "F":rng.normal(0,.1,(n,2)).astype(np.float32)},
+                "names":{"B":["return_5m_pct","vol_15m_pct"],
+                         "C":[f"bank_{i}" for i in range(22)]+["active_members","scheduled_members","observed_fraction","equal_weight_move_5m","dispersion","up_fraction"]},
+                "support":{g:np.ones(n,bool) for g in ("C","E","F")}}
 
 
 @skipUnless(find_spec("torch") is not None,"Optional PyTorch unavailable")
@@ -71,3 +103,24 @@ class LearningDiagnosticNetworkTests(TestCase):
         self.assertTrue(0<=r["final_training_accuracy"]<=1)
         self.assertTrue(0<=r["synthetic_unseen_accuracy"]<=1)
         self.assertTrue(all(np.isfinite(x["gradient_norm"]) for x in r["trace"]))
+
+    def test_actual_paired_training_and_gradient_diagnostics(self):
+        import torch
+        torch.set_num_threads(1)
+        device=torch.device("cpu")
+        data=LearningDiagnosticDataTests.example_data()
+        dates=np.unique(data["days"]).tolist()
+        split=diag.diagnostic_split((dates,[],[]))
+        tr=diag.custom.rows_for(data,split["fit"])
+        prepared=diag.custom.prepare_inputs(data,tr)
+        cfg=diag.config_from(prepared,(15,),16)
+        joint,p=diag.candidate(torch,data,prepared,cfg,split,device,64,1,"joint",42,lambda _:None)
+        sign,q=diag.candidate(torch,data,prepared,cfg,split,device,64,1,"direction_only",42,lambda _:None)
+        self.assertEqual(joint["historical_score"]["15"]["calibrated"]["rows"],80)
+        self.assertEqual(sign["historical_score"]["15"]["calibrated"]["rows"],80)
+        self.assertGreater(sign["gradient_conflict_at_initialization"]["shared_gradient_norms"]["sign"],0)
+        result=diag.paired_objectives(data,p,q)
+        self.assertEqual(result["15"]["days"],40)
+        self.assertTrue(np.isfinite(result["15"]["mean_difference"]))
+        with self.assertRaises(ValueError):
+            diag.paired_objectives(data,p,{"15":(q["15"][0][::-1],q["15"][1])})
