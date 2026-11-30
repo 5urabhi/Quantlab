@@ -6,6 +6,7 @@ import ModelCatalogLanding, {catalogFamily} from './ModelCatalogLanding'
 import ModelResultBrief from './ModelResultBrief'
 import CustomModelWorkspace from './CustomModelWorkspace'
 import {formatMetric} from './metricDisplay'
+import {indiaDate,indiaStamp} from './indiaMarketClock'
 import './model-lab.css'
 
 type Parameter={
@@ -156,7 +157,7 @@ function exportResult(modelId:string,result:LabResult,format:'json'|'csv'){
   }
   const url=URL.createObjectURL(new Blob([content],{type:mime}))
   const link=document.createElement('a')
-  link.href=url;link.download='quantlab_'+modelId+'_'+new Date().toISOString().slice(0,10)+'.'+format
+  link.href=url;link.download='quantlab_'+modelId+'_'+indiaDate()+'.'+format
   document.body.appendChild(link);link.click();link.remove()
   URL.revokeObjectURL(url)
 }
@@ -1572,7 +1573,7 @@ export default function ModelLaboratory({section,datasets,selectedDataset,onSele
         </section>}
         {result&&<div className="ql-status-banner"><CheckCircle2 size={16}/>
           <strong>{result.title} calculated</strong>
-          <span>{result.mode.toUpperCase()} · {new Date(result.generated_utc).toLocaleString()}</span>
+          <span>{result.mode.toUpperCase()} · {indiaStamp(result.generated_utc)}</span>
           <button type="button" onClick={()=>setView('numbers')}>Review results <ArrowRight size={13}/></button>
           {onOpenWorkspace&&<button type="button" onClick={onOpenWorkspace}>
             Compare in Research Workspace <ArrowRight size={13}/></button>}
