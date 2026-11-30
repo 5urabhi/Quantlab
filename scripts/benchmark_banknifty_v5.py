@@ -365,8 +365,14 @@ def run(root, manifest_path, audit_path, horizons, requested, threads, progress=
     source["all_global"]["factor_receipt_hashes"] = sorted(archive.receipts)
     reports = {}
     for k, horizon in enumerate(horizons):
-        reports[str(horizon)] = evaluate_horizon(data, matrices, parts, k, algorithms, threads, progress)
-    return {"version": VERSION, "state": "retrospective_development_screen_completed",
+        try:
+            reports[str(horizon)] = evaluate_horizon(data, matrices, parts, k, algorithms, threads, progress)
+        except ValueError as exc:
+            if not str(exc).startswith("Insufficient "):
+                raise
+            reports[str(horizon)] = {"state": "blocked_insufficient_support", "reason": str(exc)}
+            progress(f"V5 horizon {horizon} blocked: {exc}")
+    return {"version": VERSION, "state": ("retrospective_development_screen_completed" if all("selected" in r for r in reports.values()) else "retrospective_development_screen_partial"),
             "manifest_sha256": manifest_hash, "underlying_audit_sha256": audit_hash,
             "from_inclusive": str(start), "to_exclusive": str(stop),
             "development_dates": parts[0], "reused_validation_dates": parts[1],
@@ -404,9 +410,9 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("x", encoding="utf-8") as f:
         json.dump(report, f, indent=2, allow_nan=False)
-    summary = {h: {"selected": r["selected"], "ranking": r["development_ranking"],
-                   "retrospective": r["retrospective_selected"], "magnitude": r["magnitude"]}
-               for h, r in report["results"].items()}
+    summary = {h: ({"selected": r["selected"], "ranking": r["development_ranking"],
+                    "retrospective": r["retrospective_selected"], "magnitude": r["magnitude"]}
+                   if "selected" in r else r) for h, r in report["results"].items()}
     print("V5 RESULTS "+json.dumps(summary, indent=2, allow_nan=False), flush=True)
     print("REPORT "+str(out), flush=True)
 
