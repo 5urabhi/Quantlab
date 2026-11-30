@@ -98,3 +98,29 @@ class V5Tests(TestCase):
         i=int(np.flatnonzero(ms==14)[0])
         self.assertEqual(mask[i].tolist(),[True,False,False])
         self.assertEqual(scheduled[i].tolist(),[True,True,True])
+
+    def test_reused_validation_does_not_change_development_ranking(self):
+        dates=[str(date(2024,1,1)+timedelta(days=i)) for i in range(110)]
+        training,validation,excluded=dates[:70],dates[70:90],dates[90:]
+        days=np.repeat(training+validation,3)
+        y=np.tile(np.arange(3),90)
+        data={"days":days,"minutes":np.tile([14,19,24],90),"horizons":(5,),
+              "classes_by_horizon":y[:,None],
+              "observed_by_horizon":np.ones((len(days),1),bool),
+              "scheduled_by_horizon":np.ones((len(days),1),bool)}
+        matrices={"index":np.ones((len(days),1)),"context":np.ones((len(days),1)),
+                  "patterns":np.ones((len(days),len(v.PATTERN_NAMES)))}
+        def fake(name,x,data,y,tr,cal,score,threads):
+            self.assertFalse(set(data["days"][tr])&set(validation+excluded))
+            self.assertFalse(set(data["days"][cal])&set(validation+excluded))
+            move=np.full(len(score),.6)
+            sign=np.full(len(score),.5)
+            return move,sign,v.compose(move,sign)
+        with patch.object(v.v4,"folds",return_value=[(training[:40],training[40:50],training[50:])]),patch.object(v,"two_heads",side_effect=fake),patch.object(v,"magnitude",return_value={}):
+            result=v.evaluate_horizon(data,matrices,(training,validation,excluded),0,("linear",),1,lambda _:None)
+            data["classes_by_horizon"][-60:]=2
+            changed=v.evaluate_horizon(data,matrices,(training,validation,excluded),0,("linear",),1,lambda _:None)
+        self.assertEqual(result["development_ranking"],changed["development_ranking"])
+        self.assertEqual(result["selected"],changed["selected"])
+        self.assertEqual(result["candidates"],changed["candidates"])
+        self.assertNotEqual(result["retrospective_selected"],changed["retrospective_selected"])
