@@ -334,12 +334,14 @@ def score_logits(data,rows,raw):
     return result
 
 
-def candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,progress):
+def candidate(torch,data,prepared,config,split,device,batch,epochs,mode,seed,progress,*,initial_state=None):
     from workstation_api.market_dynamics_v5 import MarketDynamicsV5,joint_loss
     reset_seed(torch,seed,device)
     rng=np.random.default_rng(seed)
     tr,early,cal,score=(custom.rows_for(data,split[name]) for name in ("fit","early","calibration","score"))
     model=MarketDynamicsV5(**config).to(device)
+    if initial_state is not None:
+        model.load_state_dict(initial_state,strict=True)
     optimizer=torch.optim.AdamW(model.parameters(),lr=.0008,weight_decay=.01)
     weights=np.zeros(len(data["days"]),np.float32)
     weights[tr]=d.m.day_weights(data["days"][tr])
