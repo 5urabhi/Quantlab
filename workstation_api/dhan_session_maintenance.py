@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timedelta, time as clock, timezone
 from hashlib import sha256
+from http.client import HTTPException
 from threading import Event, RLock, Thread
 import stat
 from urllib.error import HTTPError, URLError
@@ -58,7 +59,7 @@ def _audit(event, *, http_status=None, provider_code=None, remaining=None,
         if directory.is_symlink():raise OSError("Unsafe audit directory")
         directory.mkdir(mode=0o700,exist_ok=True)
         path=directory / "dhan-renewal-history.jsonl"
-        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND|getattr(os,"O_NOFOLLOW",0),0o600)
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NONBLOCK|getattr(os,"O_NOFOLLOW",0),0o600)
         try:
             info=os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
@@ -73,7 +74,8 @@ def _audit(event, *, http_status=None, provider_code=None, remaining=None,
         LOG.warning("Dhan renewal history could not be saved locally")
     if event=="request":
         with LOCK:
-            STATE.update(last_attempt_utc=entry["at_utc"],last_attempt_state="request_sent")
+            STATE.update(last_attempt_utc=entry["at_utc"],last_attempt_state="request_sent",
+                         last_attempt_http_status=None,last_attempt_provider_code=None)
     elif event=="outcome":
         with LOCK:
             STATE.update(last_attempt_utc=entry["at_utc"],last_attempt_state=state,
@@ -184,9 +186,6 @@ def maintain(opener=urlopen, *, now=None, force=False) -> dict:
         return {"state": "token_missing", "message":
                 "Add a Dhan access token in local Connections."}
     current_hash = sha256(token.encode()).hexdigest()
-    if current_hash == BLOCKED_FINGERPRINT and time.monotonic() < BLOCKED_UNTIL:
-        return {"state": "provider_renewal_unavailable", "message":
-                "Dhan renewal was declined for this token; reauthorize if it expires."}
     if time.monotonic()<COOLDOWN_UNTIL:
         return {"state":"provider_cooldown","message":"Waiting for the Dhan provider cooldown."}
     verified = dhan_auth.check_profile(token_override=token)
@@ -204,6 +203,8 @@ def maintain(opener=urlopen, *, now=None, force=False) -> dict:
     if not isinstance(remaining, int):
         return {"state": "expiry_unknown", "message":
                 "Dhan did not provide a usable expiry time; no renewal attempted."}
+    if current_hash == BLOCKED_FINGERPRINT and time.monotonic() < BLOCKED_UNTIL:
+        return {"state":"provider_renewal_unavailable","message":"Dhan declined the previous renewal; waiting before another attempt.",**_expiry_details(verified)}
     if not _local_credentials_match(token):
         return {"state":"private_storage_needed","message":
                 "Re-save the current token through local Connections for automatic renewal.",**_expiry_details(verified)}
@@ -238,6 +239,7 @@ def _rotate(token,current_hash,verified,opener):
     try:
         with opener(request,timeout=15) as response:
             raw=response.read(65537)
+            http_status=response.getcode() if hasattr(response,"getcode") else 200
     except HTTPError as exc:
         try:
             payload=json.loads(exc.read(4096))
@@ -251,30 +253,30 @@ def _rotate(token,current_hash,verified,opener):
                             http_status=exc.code,provider_code=vendor)
         if exc.code in (400,401,403):
             BLOCKED_FINGERPRINT=current_hash
-            BLOCKED_UNTIL=time.monotonic()+3*3600
+            BLOCKED_UNTIL=time.monotonic()+15*60
             return _outcome("provider_renewal_unavailable","Dhan refused token renewal. Check the recorded provider code.",
                             http_status=exc.code,provider_code=vendor)
         return _outcome("provider_unavailable","Dhan renewal endpoint temporarily failed; verify the current token before retrying.",
                         http_status=exc.code,provider_code=vendor)
-    except (URLError,TimeoutError,OSError,ValueError,TypeError):
+    except (URLError,TimeoutError,OSError,HTTPException,ValueError,TypeError):
         return _outcome("renewal_response_lost","Renewal request outcome is unknown. Dhan may already have invalidated the old token.")
     try:
         if len(raw)>65536:raise ValueError("oversize")
         payload=json.loads(raw)
     except (ValueError,TypeError):
-        _audit("response",http_status=200,response_shape="unreadable_or_oversize")
+        _audit("response",http_status=http_status,response_shape="unreadable_or_oversize")
         return _outcome("renewal_response_invalid","Dhan returned an unreadable renewal response. The old token may have been invalidated.",
-                        http_status=200)
+                        http_status=http_status)
     new_token,shape=_replacement_token(payload,token)
     vendor=dhan_auth._provider_error_code(payload)
-    _audit("response",http_status=200,response_shape=shape,provider_code=vendor)
+    _audit("response",http_status=http_status,response_shape=shape,provider_code=vendor)
     if not new_token:
         if vendor in ("DH-904","805"):
             COOLDOWN_UNTIL=time.monotonic()+CHECK_SECONDS
             return _outcome("provider_cooldown","Dhan renewal rate limited; respecting provider cooldown.",
-                            http_status=200,provider_code=vendor)
+                            http_status=http_status,provider_code=vendor)
         return _outcome("renewal_response_invalid","No usable replacement token was returned. Verify the current session before another attempt.",
-                        http_status=200,provider_code=vendor)
+                        http_status=http_status,provider_code=vendor)
     # Broker rotation is destructive. Retain the replacement immediately;
     # a failed save must not cause the next check to discard it or rotate again.
     PENDING_ROTATION=(token,new_token)
@@ -348,7 +350,7 @@ def _loop(on_verified):
             if state in ("token_missing","reauthorization_required","renewed_unverified","renewed_memory_only"):
                 STATE["expires_at_utc"]=result.get("expires_at_utc")
                 STATE["seconds_remaining"]=result.get("seconds_remaining")
-        if on_verified and (state=="renewed" or (state in ("valid","waiting_for_quiet_window") and previous in
+        if on_verified and not STOP.is_set() and (state=="renewed" or (state in ("valid","waiting_for_quiet_window") and previous in
                            ("renewed_unverified","reauthorization_required","profile_unverified","token_missing"))):
             try:
                 on_verified()
