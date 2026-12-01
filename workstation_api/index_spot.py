@@ -112,6 +112,16 @@ def download(data: dict) -> dict:
         frame = download_candles(
             instrument, data["from_date"], data["to_date"],
             interval=data["interval"], pause_seconds=.4)
+        cutoff=data.get("completed_before_utc")
+        if cutoff is not None:
+            # Current-session recovery saves only provider candles whose
+            # complete minute preceded the captured request cutoff.
+            limit=pd.Timestamp(cutoff)
+            if data["interval"]!=1 or limit.tzinfo is None:
+                raise ValueError("Invalid completed-minute cutoff")
+            frame=frame.loc[pd.to_datetime(frame["datetime"],utc=True)<limit].copy()
+            if frame.empty:
+                raise ValueError("No completed candles returned for this session")
         folder = service.DATA / "dhan" / "index_spot" / data["id"]
         file, manifest = save_download(frame, instrument, folder,
                                        data["from_date"], data["to_date"], data["interval"])
