@@ -45,7 +45,7 @@ Other existing product capabilities must remain usable: Guided Research; mathema
 
 | Priority | Hypothesis | Status / next evidence |
 | --- | --- | --- |
-| P0 | Cross-sectional cash-equity residual mean reversion and momentum | Initial fixed-rule read-only baseline committed in scripts/benchmark_small_capacity.py; tests added, local/CI execution and empirical evidence pending. |
+| P0 | Cross-sectional cash-equity residual mean reversion and momentum | Initial fixed-rule read-only baseline: six local regression tests passed; 61 equities/60 observed sessions; negative net results and early-window missing exits. Cost/source diagnostics next; no live promotion. |
 | P1 | Temporary liquidity dislocations and selective bid-ask spread capture | Preserve negative BANKNIFTY baseline; collect original quotes and measure spread persistence, displayed size, quote replacement, post-fill markouts, costs and simulated delay. No actual queue position or fill claim. |
 | P1 | Sector-relative signals and sector rotation | Need dated sector/constituent mappings and consistent price histories; compare matched sector-relative and broad-market baselines. |
 | P2 | Selected stock options, longer-dated index options and defined-risk spreads | Screen actual liquidity, expiry, settlement, funding, bid/ask depth and fees. Do not assume lower volume implies lower institutional presence; physical-settlement exposure must be controlled. |
@@ -56,7 +56,7 @@ Other existing product capabilities must remain usable: Guided Research; mathema
 
 December 1 IST operator capture: 600 seconds, 12 BANKNIFTY option contracts, 17,028 paired 20-level books, no local recorder drops. Median computation 0.0428 ms, receive-to-decision 4.3107 ms (p95 8.3886 ms), same-connection receipt gap 207.3131 ms (p95 932.9119 ms). These are local receipt metrics, not exchange-event latency. The 10 ms delayed touch-policy replay resolved 76 hypothetical paths with mean broker-net -127.34 INR and zero positive paths; inside-0.05 resolved 74 with mean -120.54 INR and zero positive paths. Neither is evidence of profitable market making. Many candidates had data gaps; overlapping paths, quote crossing fill proxies and one short session limit inference. This was same-contract spread capture, not a vertical option spread.
 
-Separate branch research/dhan-feed-lab contains the bounded multi-feed diagnostic and tests; it is not part of this main-based research change. Live validation is pending. Dhan depth endpoint DNS observed by operator resolves to AWS Hyderabad (ap-south-2) load balancers, while California TCP connect timings were approximately 312–318 ms for twenty-depth. This does not measure steady-state quote transport or execution latency. Compare five-level and twenty-level feeds locally first; consider Hyderabad/Mumbai and optional 200-level entitlement only if evidence warrants expense. No AWS purchase is necessary for initial equity tests.
+Separate branch research/dhan-feed-lab contains the bounded multi-feed diagnostic and tests; it is not part of this main-based research change. December 1 local test: six diagnostic tests passed and both feeds completed 600-second capture of four options. Five-level: 3,598 books, 2,754 distinct consecutive top states; twenty-level: 6,967 books, 3,395 distinct consecutive top states. Per-contract median receipt gaps 313–677 ms vs approximately 204 ms. Five-level was earlier in 730/841 uniquely matched top-price/quantity state changes (median advantage 349–441 ms depending on contract); this is not proof of identical exchange events or universal feed priority. Dhan depth endpoint DNS observed by operator resolves to AWS Hyderabad (ap-south-2) load balancers, while California TCP connect timings were approximately 312–318 ms for twenty-depth. This does not measure steady-state quote transport or execution latency. Compare five-level and twenty-level feeds locally first; consider Hyderabad/Mumbai and optional 200-level entitlement only if evidence warrants expense. No AWS purchase is necessary for initial equity tests.
 
 ### First executable experiment
 
@@ -68,6 +68,17 @@ Use existing receipt-verified NSE cash-equity minute files through the canonical
 ```
 
 Report JSON under results/small_capacity_*.json includes source hashes and states, actual observed universe/session counts, separate policy/cost/date results, daily P&L, decisions and trade details. The scanner uses the available receipt-backed archive universe (not a guaranteed 500-stock or point-in-time NSE universe); it is not yet sector neutral, not market neutral, and does not establish actual fills or tax-inclusive returns. The cash-equity minute-open proxy lacks executable quotes, corporate-action assurance, liquidity/volume-based capacity and full intratrade risk. No claim of a lower number of institutional competitors can be made from these observations.
+
+### December 1 IST local results and next diagnostic
+
+Operator ran six small-capacity regression tests successfully and evaluated 61 receipt-backed NSE equity identities over 60 observed sessions. The earlier 42-session window was blocked by an unresolved exit after 13 resolved mean-reversion or 10 resolved momentum trades; 40/41 subsequent sessions respectively were skipped. Do not describe those earlier totals as full-window returns or silently impute the missing exits. The later 18-session independent accounts completed: net mean reversion/momentum respectively -4,996.58/-6,173.53 INR (5 bps per side), -5,879.68/-7,129.40 INR (10 bps), -7,410.13/-9,275.75 INR (20 bps). At 5 bps the resolved counts were 77/98, positive net counts 2/5, and average net -64.89/-63.00 INR. Adding back the assumed fixed INR 60 yields approximately -4.89/-3.00 INR after slippage but before fixed fees. These are not qualified signals. The 60 INR assumption is a research stress charge, not verified cash-equity tariff; it is 0.6% of maximum 10,000 INR allocation. Do not select cheaper assumptions post hoc to claim success.
+
+Use the newly added read-only report diagnostic before any new parameter search. It separates raw OHLC price-proxy gross, modeled slippage and fixed fees on the exact original resolved trades; identifies the unresolved instrument/date/minute; reconciles reported sums; never fabricates exit prices or alternative account results. Tests added, execution pending. Operator artifact: results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_diagnose_small_capacity.py" -v
+.venv/bin/python -m scripts.diagnose_small_capacity --report results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json
+```
 
 ### Promotion gates
 
