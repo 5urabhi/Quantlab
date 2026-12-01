@@ -5248,13 +5248,16 @@ class MarketMaintenanceRequest(BaseModel):
     confirm_readonly: bool=False
 
 
-def _submit_market_maintenance():
+def _submit_market_maintenance(*,catchup=False):
     # Use the existing serial write/download lane; yield to user work.
     with JOBS_LOCK:
         if any(j.get("status") in {"queued","running"} and
                _job_lane(j["kind"])=="research" for j in JOBS.values()):
             return None
     try:
+        if catchup:
+            from . import intraday_catchup
+            return _spawn("market_library_maintenance",intraday_catchup.run)
         return _spawn("market_library_maintenance",data_maintenance.run)
     except HTTPException:
         return None
@@ -5272,7 +5275,7 @@ def _dhan_renewal_verified():
 @app.on_event("startup")
 def start_market_library_maintenance():
     from . import dhan_session_maintenance
-    data_maintenance.start(_submit_market_maintenance)
+    data_maintenance.start(_submit_market_maintenance,lambda:_submit_market_maintenance(catchup=True))
     dhan_session_maintenance.start(_dhan_renewal_verified)
 
 
