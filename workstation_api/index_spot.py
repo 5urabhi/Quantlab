@@ -124,7 +124,8 @@ def download(data: dict) -> dict:
                 raise ValueError("No completed candles returned for this session")
         folder = service.DATA / "dhan" / "index_spot" / data["id"]
         file, manifest = save_download(frame, instrument, folder,
-                                       data["from_date"], data["to_date"], data["interval"])
+                                       data["from_date"], data["to_date"], data["interval"],
+                                       **({"completed_before_utc":limit.tz_convert("UTC").isoformat()} if cutoff is not None else {}))
         return {
             "status": "complete", "rows": len(frame), "security_id": instrument.security_id,
             "identity_source": identity_source, "reference": PUBLISHED_REFERENCE,
