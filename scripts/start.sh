@@ -16,7 +16,7 @@ case "$MODE" in
   workstation|web|research|both)
     exec bash scripts/run_workstation.sh
     ;;
-  check|setup|evaluate) ;;
+  check|setup|evaluate|prepare) ;;
   -h|--help|help)
     cat <<'HELP'
 Usage: bash scripts/start.sh [workstation|check|evaluate|setup]
@@ -139,6 +139,12 @@ fi
 # Do not bypass install-script policy globally or auto-approve other packages.
 if ! node -e "const esbuild=require('esbuild'); const s=esbuild.transformSync('const answer = 42', {loader:'js'}).code; if(!s.includes('42')) process.exit(1)" >/dev/null 2>&1; then
   fail "esbuild native binary is unavailable. Re-run setup with the compatible toolchain; do not ignore blocked install scripts."
+fi
+
+# Normal launches need dependencies, not a full production rebuild.
+if [ "$MODE" = prepare ]; then
+  info "Dependencies ready; starting local servers without a production rebuild"
+  exit 0
 fi
 
 info "Checking frontend TypeScript and production Vite build"

@@ -126,15 +126,7 @@ def catalog(limit: int = 200) -> dict:
     }
 
 
-def series(identity: str, *, limit: int = 500) -> dict:
-    if identity not in INDEX_IDENTITIES:
-        return intraday_parquet.series(identity, limit=limit)
-    if not 1 <= limit <= intraday_parquet.MAX_PER_QUERY:
-        raise ValueError("Minute-candle query exceeds limit")
-    choice = _selected_index(identity)
-    if choice is None:
-        raise ValueError("Download an original Dhan IDX_I one-minute Bank Nifty/Nifty index spot batch first")
-    source, metadata = choice
+def _read_index_tail(source,metadata,limit):
     count = 0
     latest: deque[dict] = deque(maxlen=limit+1)
     digest = sha256()
@@ -173,14 +165,44 @@ def series(identity: str, *, limit: int = 500) -> dict:
         raise ValueError("Original index source row count differs from manifest")
     if not count:
         raise ValueError("Original index source is empty")
-    return {
-        "identity": identity, "rows": list(latest)[-limit:],
-        "has_more": count > limit, "interval_minutes": 1,
+    return list(latest),count
+
+
+def series(identity: str, *, limit: int = 500) -> dict:
+    if identity not in INDEX_IDENTITIES:
+        return intraday_parquet.series(identity, limit=limit)
+    if not 1 <= limit <= intraday_parquet.MAX_PER_QUERY:
+        raise ValueError("Minute-candle query exceeds limit")
+    candidates=_candidates(identity)
+    if not candidates:
+        raise ValueError("Download an original Dhan IDX_I one-minute Bank Nifty/Nifty index spot batch first")
+    # A launch-day receipt must not replace the preceding historical chart.
+    # Keep the latest ordinary receipt and layer recent completed-minute
+    # snapshots over it, with each selected original independently verified.
+    ordered=sorted(candidates,key=lambda x:(str(x[2].get("retrieved_utc","")),str(x[0])),reverse=True)
+    ordinary=next((x for x in ordered if not x[2].get("completed_before_utc")),None)
+    snapshots=[x for x in ordered if x[2].get("completed_before_utc")][:32]
+    selected=sorted(([ordinary] if ordinary else [])+snapshots,
+                    key=lambda x:(str(x[2].get("retrieved_utc","")),str(x[0])))
+    rows={};digests=[];more=False
+    for source,_,metadata in selected:
+        tail,count=_read_index_tail(source,metadata,limit)
+        for row in tail:
+            rows[row["timestamp_utc"]]=row
+        more=more or count>limit
+        digests.append(metadata["sha256"])
+    ordered_rows=[rows[k] for k in sorted(rows)]
+    result={
+        "identity": identity, "rows": ordered_rows[-limit:],
+        "has_more": more or len(ordered_rows)>limit, "interval_minutes": 1,
         "basis": "original_Dhan_IDX_I_unadjusted_spot_index",
-        "warning": ("SHA-verified historical index spot candles; zero index "
+        "warning": ("SHA-verified original index spot candles; zero index "
                     "volume has no VWAP meaning. Not live, not an options quote."),
-        "source_file_sha256": metadata["sha256"],
+        "source_file_sha256s":digests,
     }
+    # A single-source checksum cannot describe a union.
+    if len(digests)==1:result["source_file_sha256"]=digests[0]
+    return result
 
 
 def prepare_local(identities: list[str] | None = None, *, progress=None) -> dict:
@@ -243,7 +265,7 @@ def prepare_local(identities: list[str] | None = None, *, progress=None) -> dict
     }
 
 
-def download_spot(identity: str, from_date: str, to_date: str, *, progress=None) -> dict:
+def download_spot(identity: str, from_date: str, to_date: str, *, progress=None, completed_before_utc=None) -> dict:
     """Only a user-approved Dhan IDX_I download; never synthesize index from stocks."""
     if identity not in INDEX_IDENTITIES:
         raise ValueError("Select BANKNIFTY or NIFTY 50 spot index")
@@ -258,6 +280,7 @@ def download_spot(identity: str, from_date: str, to_date: str, *, progress=None)
     result = index_spot.download({
         "id": "batch_" + uuid.uuid4().hex[:16], "selection": selection,
         "from_date": from_date, "to_date": to_date, "interval": 1,
+        **({"completed_before_utc":completed_before_utc} if completed_before_utc is not None else {}),
     })
     if result.get("status") != "complete":
         raise ValueError("Original Dhan index spot could not be downloaded: " +

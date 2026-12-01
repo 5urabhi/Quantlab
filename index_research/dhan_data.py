@@ -350,7 +350,8 @@ def download_candles(instrument: Instrument, from_date: str, to_date: str,
 
 
 def save_download(frame: pd.DataFrame, instrument: Instrument, folder: str | Path,
-                  from_date: str, to_date: str, interval: int | None) -> tuple[Path,Path]:
+                  from_date: str, to_date: str, interval: int | None, *,
+                  completed_before_utc: str | None = None) -> tuple[Path,Path]:
     root=Path(folder)
     root.mkdir(parents=True,exist_ok=True)
     name=instrument.label + ("_daily" if interval is None else f"_intraday_{interval}m")
@@ -370,6 +371,8 @@ def save_download(frame: pd.DataFrame, instrument: Instrument, folder: str | Pat
         "license":"User must confirm own Dhan data usage and redistribution rights",
         "warning":"Dhan daily split/bonus adjustment does not prove dividend total returns, PIT universe data, or complete corporate-action evidence."
     }
+    if completed_before_utc is not None:
+        metadata["completed_before_utc"]=completed_before_utc
     manifest=root/(name+".manifest.json")
     manifest.write_text(json.dumps(metadata,indent=2))
     return csv_path,manifest

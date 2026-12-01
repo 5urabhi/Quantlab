@@ -151,7 +151,7 @@ def refresh_current_membership(opener=urlopen,now=None):
             "capture_state":"Membership saved; enabled recording subscribes on the next normal shared-feed connection. No existing stream was stopped."}
 
 
-def maybe_refresh_current_membership(*,maintenance=False):
+def maybe_refresh_current_membership(*,maintenance=False,allow_intraday=False):
     """Bounded best-effort refresh for opted-in recording or maintenance."""
     if not maintenance and not enabled():
         return
@@ -160,7 +160,8 @@ def maybe_refresh_current_membership(*,maintenance=False):
         day=_local_day(now)
         if day.weekday()>=5 or _current_membership(day,None,now) is not None:
             return
-        if maintenance and not (clock_time(8,0)<=now.astimezone(live_market.IST).time()<clock_time(9,15)):
+        if maintenance and not (clock_time(8,0)<=now.astimezone(live_market.IST).time()<clock_time(9,15) or
+                                allow_intraday and clock_time(9,15)<=now.astimezone(live_market.IST).time()<clock_time(16,0)):
             return
         key=(str(service.DATA),day)
         with CURRENT_REFRESH_LOCK:

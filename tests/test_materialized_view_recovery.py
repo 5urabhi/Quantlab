@@ -33,6 +33,14 @@ class DerivedViewRecoveryTests(unittest.TestCase):
             index=pd.to_datetime(["2026-01-29", "2026-01-30", "2026-02-02"]))
         shared.ingest([(self.mapping, self.prices)], origin="offline_fixture")
 
+    def test_large_original_database_defers_startup_scan(self):
+        with patch.object(recovery,"MAX_AUTO_SOURCE_BYTES",1), \
+             patch.object(recovery,"inspect") as inspect:
+            result=recovery.recover_small_views_on_startup()
+        self.assertEqual(result["state"],"verification_deferred")
+        self.assertFalse(result["changed"])
+        inspect.assert_not_called()
+
     def test_healthy_views_are_not_rewritten(self):
         source = shared.database_path()
         folder = shared.shared_folder()
