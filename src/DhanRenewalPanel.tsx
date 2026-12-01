@@ -5,7 +5,9 @@ type Renewal = {
   enabled:boolean; worker_running:boolean; state:string; message:string;
   last_check_utc?:string|null; next_check_utc?:string|null;
   last_renewal_utc?:string|null; expires_at_utc?:string|null;
-  seconds_remaining?:number|null; wake_warning?:string
+  seconds_remaining?:number|null; wake_warning?:string;
+  last_attempt_utc?:string|null; last_attempt_state?:string; last_attempt_http_status?:number|null;
+  last_attempt_provider_code?:string|null
 }
 
 const endpoint='/api/dhan/session-renewal'
@@ -49,7 +51,12 @@ export default function DhanRenewalPanel({variant='cockpit'}:{variant?:'cockpit'
     {state&&<><p>{state.message}</p>
       {state.expires_at_utc&&<small>Expires: {stamp(state.expires_at_utc)}</small>}
       {state.enabled&&state.next_check_utc&&<small>Next check: {stamp(state.next_check_utc)}</small>}
-      {state.last_renewal_utc&&<small>Last renewed: {stamp(state.last_renewal_utc)}</small>}
+      {state.last_renewal_utc&&<small>Last replacement saved: {stamp(state.last_renewal_utc)}</small>}
+      {state.last_attempt_utc&&<small>Last rotation outcome: {state.last_attempt_state?.replaceAll('_',' ')} · {stamp(state.last_attempt_utc)}
+        {state.last_attempt_http_status?' · HTTP '+state.last_attempt_http_status:''}
+        {state.last_attempt_provider_code?' ('+state.last_attempt_provider_code+')':''}</small>}
+      {state.state==='renewed_memory_only'&&<p role="alert">A replacement token is in memory only. Do not restart; the worker will retry private storage.</p>}
+      {state.enabled&&state.state==='reauthorization_required'&&<p role="alert">Automatic renewal cannot recover a rejected token. Reconnect once in local Connections.</p>}
       {state.wake_warning&&<p role="alert">{state.wake_warning}</p>}
     </>}
     {error&&<p role="alert">{error}</p>}
