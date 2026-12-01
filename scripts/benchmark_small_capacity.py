@@ -109,11 +109,18 @@ def simulate(panel, days, *, policy, slippage_bps, capital=100000.,
                 counts["entry_price_missing"]+=1
                 available_at = entry
                 continue
-            buy = float(a[entry,0])*(1+slip)
+            # Size using only the completed decision price; gap risk at entry
+            # cannot be cured by silently resizing with future prices.
             budget = min(allocation,equity)
-            shares = max(0,math.floor((budget-fee)/buy))
+            planned_buy = float(a[t,3])*(1+slip)
+            shares = max(0,math.floor((budget-fee)/planned_buy))
+            buy = float(a[entry,0])*(1+slip)
             if shares<1:
                 counts["unaffordable"]+=1
+                continue
+            if shares*buy+fee>budget:
+                counts["entry_budget_exceeded"]+=1
+                available_at = entry
                 continue
             available_at = exit_
             if exit_>=len(a) or not valid_price(a[exit_,0]):
