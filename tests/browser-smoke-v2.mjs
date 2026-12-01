@@ -59,7 +59,12 @@ async function shot(name){
 }
 try{
  await step('nine-workspace default and usable global header',async()=>{
+   const readyUrl=new URL('/api/ready',base).href
+   await page.route(readyUrl,route=>route.fulfill({json:{ok:false,mode:'local',broker_orders_enabled:false}}))
    await page.goto(base,{waitUntil:'domcontentloaded'})
+   await page.getByRole('heading',{name:'Starting local engine'}).waitFor()
+   assert.equal(await page.locator('.ws-sidebar .ws-nav-item').count(),0)
+   await page.unroute(readyUrl)
    await page.locator('.ws-v2 .ws-nav-item').first().waitFor({timeout:35000})
    assert.equal(await page.locator('.ws-sidebar .ws-nav-item').count(),9)
    assert.deepEqual(await page.locator('.ws-sidebar .ws-nav-item').allTextContents(),
