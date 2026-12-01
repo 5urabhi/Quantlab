@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useMemo,useState} from 'react'
 import {ArrowDownUp,ArrowRight,RefreshCw,ShieldAlert} from 'lucide-react'
 import {marketApi,readableError} from './tradingCockpitApi'
+import {indiaDate} from './indiaMarketClock'
 import SpreadExecutionDecision,{type ExecutionDecision} from './SpreadExecutionDecision'
 import './spread-opportunity-scanner.css'
 
@@ -52,6 +53,7 @@ type Candidate={
 }
 type Scan={
   day_ist:string;broker_profile:BrokerProfile;broker_profile_name:string
+  scan_scope?:'fresh_committed_recorder_books'|'all_saved_date_books'
   capital_inr:number;max_lots:number;executed_orders_per_side:number
   adverse_move_bps:number
   original_depth_contracts_found:number;source_scan_truncated:boolean
@@ -115,6 +117,8 @@ export default function SpreadOpportunityScanner({
   const [page,setPage]=useState(0)
   const [expanded,setExpanded]=useState('')
   const [refreshToken,setRefreshToken]=useState(0)
+  const [fast,setFast]=useState(true)
+  const recentOnly=fast&&day===indiaDate()
   const scan=useCallback(async(signal?:AbortSignal)=>{
     setBusy(true)
     try{
@@ -122,27 +126,32 @@ export default function SpreadOpportunityScanner({
         day,broker_profile:brokerProfile,capital_inr:String(budget),
         max_lots:String(maxLots),executed_orders_per_side:String(orders),
         adverse_move_bps:String(stress),exit_slippage_bps:String(exitSlippage),
+        recent_only:String(recentOnly),
       })
       // Data access remains read-only, local; cost profile is only a tariff.
-      const value=await marketApi<Scan>('/api/trading-cockpit/liquidity/scan?'+qs)
+      const value=await marketApi<Scan>('/api/trading-cockpit/liquidity/scan?'+qs,{signal,cache:'no-store'})
       if(signal?.aborted)return
       setData(value);setError('')
-    }catch(e){if(!signal?.aborted)setError(readableError(e))}
+    }catch(e){if(!signal?.aborted){setError(readableError(e));setData(null)}}
     finally{if(!signal?.aborted)setBusy(false)}
-  },[day,brokerProfile,budget,maxLots,orders,stress,exitSlippage])
+  },[day,brokerProfile,budget,maxLots,orders,stress,exitSlippage,recentOnly])
   useEffect(()=>{
     const controller=new AbortController()
-    const timer=window.setTimeout(()=>{if(!document.hidden)void scan(controller.signal)},350)
+    let timer:number|undefined
+    async function poll(){
+      if(controller.signal.aborted)return
+      const began=performance.now()
+      if(!document.hidden)await scan(controller.signal)
+      if(!controller.signal.aborted){
+        // One in-flight request; slow local SQLite reads are never queued.
+        const interval=recentOnly?1000:60000
+        timer=window.setTimeout(poll,Math.max(100,interval-(performance.now()-began)))
+      }
+    }
+    setData(null)
+    timer=window.setTimeout(poll,100)
     return()=>{controller.abort();window.clearTimeout(timer)}
-  },[scan,refreshToken])
-  useEffect(()=>{
-    // Source collection itself is never touched. At most one read-only scan
-    // every 60s while this tab is displayed in a visible browser.
-    const timer=window.setInterval(()=>{
-      if(!document.hidden&&!busy)setRefreshToken(v=>v+1)
-    },60000)
-    return()=>window.clearInterval(timer)
-  },[busy])
+  },[scan,refreshToken,recentOnly])
   const ordered=useMemo(()=>{
     const rows=(data?.rows||[]).filter(row=>{
       const label=[row.identity,row.expiry,row.strike,row.option_type].join(' ').toLowerCase()
@@ -191,6 +200,12 @@ export default function SpreadOpportunityScanner({
         disabled={busy}><RefreshCw size={14}/>{busy?'Scanning…':'Refresh scan'}</button>
     </div>
     <div className="sos-options" aria-label="Automatic spread scanning assumptions">
+      <label>Scanner mode
+        <select value={recentOnly?'fast':'archive'} disabled={day!==indiaDate()} onChange={e=>setFast(e.target.value==='fast')}>
+          <option value="fast">Live · 1 second</option>
+          <option value="archive">All saved date books · 60 seconds</option>
+        </select>
+      </label>
       <label>Charge profile
         <select value={brokerProfile} onChange={e=>onBrokerProfileChange(
           e.target.value as BrokerProfile)}>
@@ -223,6 +238,7 @@ export default function SpreadOpportunityScanner({
           onChange={e=>setExitSlippage(Math.min(1000,Math.max(0,Number(e.target.value)||0)))}/>
       </label>
     </div>
+    <p className="sos-hint">{recentOnly?'Fast mode checks freshly committed original depth (≤8 seconds old, up to 200 IDs). Refresh target: 1 second; slower queries wait for completion. Missing books are not invented.':'Archive mode checks all saved books for the selected IST date every 60 seconds.'} No new Dhan request is made by either mode.</p>
     <div className="sos-summary">
       {summary.map(([name,value])=><div key={name}>
         <strong>{n(value)}</strong><small>{name}</small>
