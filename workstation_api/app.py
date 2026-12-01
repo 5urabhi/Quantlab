@@ -1773,6 +1773,7 @@ def liquidity_spreads_scan(
     executed_orders_per_side: int = 1,
     adverse_move_bps: float = 25,
     exit_slippage_bps: float = 10,
+    recent_only: bool = False,
 ):
     """Automatic read-only scan of every original saved 20-level instrument.
 
@@ -1785,7 +1786,7 @@ def liquidity_spreads_scan(
             capital_inr=capital_inr, max_lots=max_lots,
             executed_orders_per_side=executed_orders_per_side,
             adverse_move_bps=adverse_move_bps,
-            exit_slippage_bps=exit_slippage_bps)
+            exit_slippage_bps=exit_slippage_bps,recent_only=recent_only)
     except (ValueError, OSError, sqlite3.Error) as exc:
         bad(exc)
 
