@@ -121,6 +121,8 @@ def _anchors(day,now,latency_ms,window_seconds,step_minutes=STEP_MINUTES,*,step_
     if day.weekday()>=5:
         return []
     stride=step_seconds if step_seconds is not None else step_minutes*60
+    if type(stride) is not int or stride not in (1,5,15,30,60,300,900):
+        raise ValueError("Invalid decision spacing")
     end=close
     if stride<60:
         if not isinstance(study_start_ist,str) or len(study_start_ist)!=5:
