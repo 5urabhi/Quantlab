@@ -170,3 +170,17 @@ class SpreadSpeedTests(TestCase):
         self.assertIsNone(budget["net"]["mean"])
         self.assertEqual(missing["missing_receipt_reasons"],{"entry:no_book_in_fixed_window":result["decision_count"]})
         self.assertIsNone(missing["minimum_observed_entry_budget_inr"])
+
+
+    def test_second_level_anchors_are_exact_bounded_and_causal(self):
+        from datetime import date
+        day=date(2026,11,26)
+        now=datetime(2026,11,26,5,30,tzinfo=timezone.utc)
+        anchors=s._anchors(day,now,1000,1,step_seconds=1,study_start_ist="09:30")
+        self.assertEqual(len(anchors),900)
+        self.assertEqual(anchors[0],datetime(2026,11,26,4,0,tzinfo=timezone.utc))
+        self.assertTrue(all((b-a).total_seconds()==1 for a,b in zip(anchors,anchors[1:])))
+        self.assertEqual(len(s._anchors(day,now,1000,1,step_seconds=5,study_start_ist="09:30")),180)
+        self.assertEqual(s._anchors(day,anchors[0],1000,1,step_seconds=1,study_start_ist="09:30"),[])
+        with self.assertRaises(ValueError):
+            s._anchors(day,now,1000,1,step_seconds=1)
