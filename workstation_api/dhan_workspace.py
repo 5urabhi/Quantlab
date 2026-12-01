@@ -574,7 +574,7 @@ def _ensure_checkpoint_space(target: Path, *, rows_in_window: int = 0):
 
 
 def _fetch_history(row: dict, start: str, stop: str, interval: int | None,
-                   on_progress=None, should_stop=None, repair_dates=(), on_request=None) -> dict:
+                   on_progress=None, should_stop=None, repair_dates=(), on_request=None, catchup_cutoff=None) -> dict:
     """Fetch/cache each Dhan date window independently and resumably.
 
     Dhan allows at most 90 calendar days per intraday request. The original
@@ -607,6 +607,33 @@ def _fetch_history(row: dict, start: str, stop: str, interval: int | None,
         if "datetime" not in existing.columns or existing["datetime"].duplicated().any():
             raise ValueError("Cached OHLCV structure invalid")
     initial_count = len(existing) if existing is not None else 0
+    # A same-day snapshot is deliberately not a whole-day request coverage
+    # receipt. Count actual completed cash-session slots before requesting.
+    if catchup_cutoff is not None:
+        from . import nse_session_policy as policy
+        cutoff=pd.Timestamp(catchup_cutoff)
+        day=date.fromisoformat(start)
+        if (interval!=1 or cutoff.tzinfo is None or cutoff.tz_convert("Asia/Kolkata").date()!=day
+                or date.fromisoformat(stop)!=day+timedelta(days=1)):
+            raise ValueError("Current-session repair requires a bounded one-day minute cutoff")
+        limit=cutoff.tz_convert("Asia/Kolkata")
+        expected=max(0,min(policy.cash_bank_minutes(day,row["id"],row["symbol"]),
+                           limit.hour*60+limit.minute-555))
+        def seen(frame):
+            if frame is None or frame.empty:return 0
+            # Original cache uses IST (UTC observations in this trading
+            # window also share the same calendar date).
+            same=frame.loc[frame["datetime"].astype(str).str.startswith(start),"datetime"]
+            stamp=pd.to_datetime(same,utc=True,errors="raise").dt.tz_convert("Asia/Kolkata")
+            slot=stamp.dt.hour*60+stamp.dt.minute-555
+            valid=(stamp.dt.second==0)&(stamp.dt.microsecond==0)&(slot>=0)&(slot<expected)
+            return int(slot[valid].nunique())
+        before=seen(existing)
+        if before>=expected:
+            return {"status":"cached","rows":initial_count,"rows_added":0,
+                    "windows_completed":0,"windows_total":0,
+                    "current_session":{"observed":before,"expected":expected,"requested":False}}
+        repair_dates=(start,)
     gaps = _uncovered(date.fromisoformat(start), date.fromisoformat(stop),
                       previous.get("coverage", []))
     window_days = 90 if interval is not None else 365
@@ -667,6 +694,14 @@ def _fetch_history(row: dict, start: str, stop: str, interval: int | None,
             if on_progress:
                 on_progress(attempted, total, len(existing) if existing is not None else 0)
             continue
+        # Save only completed candles, while retaining the rejected-provider
+        # evidence and immutable checkpoint protocol below.
+        if catchup_cutoff is not None:
+            attrs=dict(frame.attrs)
+            frame=frame.loc[pd.to_datetime(frame["datetime"],utc=True)<cutoff].copy()
+            frame.attrs=attrs
+            if frame.empty:
+                continue
         discarded=int(frame.attrs.get("rejected_provider_bars",0))
         rejected_bars+=discarded
         if discarded:
@@ -738,7 +773,7 @@ def _fetch_history(row: dict, start: str, stop: str, interval: int | None,
         try:
             combined.to_csv(temp, index=False)
             digest = dhan_checkpoint.digest(temp)
-            next_coverage = covered + [[first.isoformat(), last.isoformat()]]
+            next_coverage = covered if catchup_cutoff is not None else covered + [[first.isoformat(), last.isoformat()]]
             receipt = {
                 "instrument_id": row["id"], "display_symbol": row["symbol"],
                 "interval_minutes": interval, "coverage": next_coverage,
@@ -748,6 +783,7 @@ def _fetch_history(row: dict, start: str, stop: str, interval: int | None,
                 "quality": "partial_source_anomalies" if rejected_bars else "all_returned_bars_valid",
                 "updated_utc": _now(), "source": "DhanHQ historical OHLCV",
                 "window_size_days": window_days,
+                **({"current_session_completed_before_utc":cutoff.isoformat()} if catchup_cutoff is not None else {}),
                 "warning": "Dhan historical OHLCV is not verified dividend-adjusted total returns.",
             }
             try:
@@ -774,6 +810,7 @@ def _fetch_history(row: dict, start: str, stop: str, interval: int | None,
         "rows_added": added, "windows_completed": attempted,
         "windows_total": total, "rejected_provider_bars": rejected_bars,
         "recovered_checkpoints": int(recovered),
+        **({"current_session":{"observed":seen(existing),"expected":expected,"requested":True}} if catchup_cutoff is not None else {}),
     }
 
 def run_batch(batch_id: str, cancel_event: threading.Event | None = None, *, repair_dates_by_identity=None,on_request=None) -> dict:
