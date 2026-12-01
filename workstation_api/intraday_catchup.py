@@ -70,7 +70,8 @@ def due(cfg,now):
     if not cfg["enabled"] or not cfg["index"] or target(now) is None:
         return False
     report=status()
-    if report.get("session_ist")!=now.astimezone(dm.IST).date().isoformat():
+    scope={k:cfg[k] for k in ("index","constituents","bank_panel")}
+    if report.get("session_ist")!=now.astimezone(dm.IST).date().isoformat() or report.get("scope")!=scope:
         return False
     if report.get("state") not in ("pending","partial","paused","blocked"):
         return False
@@ -154,6 +155,7 @@ def run(*,progress=None,now=None):
     sources=report["sources"]
     attempts=report["attempts"]
     reason=None
+    expected_ids=set(dm.INDEX_IDENTITIES)
     def guard():
         if dm.STOP.is_set() or dm.config()!=cfg:return "disabled_or_reconfigured"
         if dm._local(dm._now()).date()!=day:return "session_changed"
@@ -222,6 +224,7 @@ def run(*,progress=None,now=None):
                 reason="dated_membership_unavailable"
                 return report
             report["membership_unavailable"]=False
+            expected_ids.update(rows)
             bank_count=0
             for identity,row in sorted(rows.items(),key=lambda item:(attempts.get(item[0],0),item[0])):
                 if not eligible(identity):continue
@@ -269,13 +272,19 @@ def run(*,progress=None,now=None):
                 delay=RETRY.total_seconds()
             report.update(state="partial",next_due_utc=(finished+timedelta(seconds=delay)).isoformat())
             # A bounded no-data/partial source is not re-requested forever.
-            if reason in ("missing_completed_minutes","no_observed_session_yet") and not any(
-                    v.get("state")!="checked" and attempts.get(k,0)<MAX_ATTEMPTS
-                    for k,v in sources.items()):
+            if reason in ("missing_completed_minutes","no_observed_session_yet") and not report.get("unresolved_members") and not any(
+                    not complete(k) and attempts.get(k,0)<MAX_ATTEMPTS
+                    for k in expected_ids):
                 report.update(state="unresolved",next_due_utc=None)
         else:
             report["next_due_utc"]=None
-        _save(report)
+        # A new authorization/session snapshot may have replaced this one
+        # while a request was in flight. Never overwrite that newer checkpoint.
+        with dm.LOCK:
+            current=status()
+            if (current.get("session_ist"),current.get("cutoff_utc"),current.get("scope"))==(
+                    report["session_ist"],report["cutoff_utc"],report["scope"]):
+                _save(report)
         LOG.info("Current session catch-up: session=%s state=%s reason=%s sources=%d",
                  start,report["state"],report["reason"],len(sources))
     return report
