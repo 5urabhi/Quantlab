@@ -456,6 +456,12 @@ try{
    const scanner=page.getByRole('region',{
      name:'Automatic spread profit and loss scanner'})
    await scanner.getByText('Spread P&L Opportunity Scanner').waitFor()
+   // Synthetic archive fixtures have no active recorder state. Exercise the
+   // fresh-only control, then the full saved-date ledger.
+   if(await scanner.getByLabel('Scanner mode').isEnabled()){
+     assert.equal(await scanner.getByLabel('Scanner mode').inputValue(),'fast')
+     await scanner.getByLabel('Scanner mode').selectOption('archive')
+   }
    await scanner.getByText('Risk-screened fresh research').waitFor()
    await scanner.getByText('NO TRADE',{exact:true}).first().waitFor()
    await scanner.getByText('To zero:').first().waitFor()
