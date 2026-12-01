@@ -91,7 +91,7 @@ if [ "\${1:-}" = "--version" ]; then echo v22.23.5; else exec "${process.execPat
 })
 
 
-test('workstation launcher waits for heavy saved-market FastAPI startup without 10s false failure',()=>{
+test('workstation opens Vite before API readiness and supervises both workers',()=>{
   const launcher=readFileSync(join(root,'scripts/run_workstation.sh'),'utf8')
   const syntax=spawnSync('bash',['-n',join(root,'scripts/run_workstation.sh')],{encoding:'utf8'})
   assert.equal(syntax.status,0,syntax.stderr)
@@ -101,7 +101,12 @@ test('workstation launcher waits for heavy saved-market FastAPI startup without 
   assert.match(launcher,/curl --fail --silent --max-time 3/)
   assert.match(launcher,/kill -0 "\$API_PID"/)
   assert.doesNotMatch(launcher,/seq 1 40/)
-  assert.match(launcher,/Python API healthy; starting browser UI/)
+  assert.match(launcher,/Python API healthy; browser connects automatically/)
+  assert.match(launcher,/bash scripts\/start.sh prepare/)
+  assert.ok(launcher.indexOf("UI_PID=$!")<launcher.indexOf("API_PID=$!"))
+  assert.ok(launcher.indexOf("UI_PID=$!")<launcher.indexOf("API_READY_DEADLINE="))
+  assert.match(launcher,/wait -n "\$UI_PID" "\$API_PID"/)
+  assert.match(readFileSync(join(root,"src/main.tsx"),"utf8"),/fetch\(\x27\/api\/ready\x27/)
 })
 
 
