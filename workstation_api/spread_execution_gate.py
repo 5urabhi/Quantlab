@@ -96,7 +96,7 @@ def recent_depth_receipts(*, day: str | None,
 
 def recent_trade_activity(*, day: str | None,
                           now: datetime | None = None,
-                          window_seconds: int = 120) -> dict[str, dict]:
+                          window_seconds: int = 120, identities: list[str] | None = None) -> dict[str, dict]:
     """Aggregate *other participants'* fresh Dhan exchange-trade observations.
 
     Original Dhan quote events include cumulative session volume and the
