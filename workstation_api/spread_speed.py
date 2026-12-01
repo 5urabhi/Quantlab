@@ -112,7 +112,7 @@ def _delta(a,b):
     return (datetime.fromisoformat(b)-datetime.fromisoformat(a)).total_seconds()
 
 
-def _anchors(day,now,latency_ms,window_seconds,step_minutes=STEP_MINUTES):
+def _anchors(day,now,latency_ms,window_seconds,step_minutes=STEP_MINUTES,*,step_seconds=None,study_start_ist=None):
     start=datetime.combine(day,time(9,20),paper.IST).astimezone(timezone.utc)
     close=datetime.combine(day,time(15,30),paper.IST).astimezone(timezone.utc)
     # Same eligible decisions for every horizon. Reserve both latency and
@@ -120,10 +120,21 @@ def _anchors(day,now,latency_ms,window_seconds,step_minutes=STEP_MINUTES):
     reserve=timedelta(seconds=max(HORIZONS)+2*window_seconds+2*latency_ms/1000+.01)
     if day.weekday()>=5:
         return []
+    stride=step_seconds if step_seconds is not None else step_minutes*60
+    end=close
+    if stride<60:
+        if not isinstance(study_start_ist,str) or len(study_start_ist)!=5:
+            raise ValueError("Choose a 15-minute study start (HH:MM IST) for second-level replay")
+        chosen=time.fromisoformat(study_start_ist)
+        start=datetime.combine(day,chosen,paper.IST).astimezone(timezone.utc)
+        if not time(9,20)<=chosen<time(15,30):raise ValueError("Study start must be in 09:20–15:29 IST")
+        end=min(close,start+timedelta(minutes=15))
+    elif study_start_ist is not None:
+        raise ValueError("Study start is only used for second-level replay")
     out=[]
-    while start+reserve<close and start+reserve<=now:
+    while start<end and start+reserve<close and start+reserve<=now:
         out.append(start)
-        start+=timedelta(minutes=step_minutes)
+        start+=timedelta(seconds=stride)
     return out
 
 
@@ -181,7 +192,8 @@ def _coverage(day, identities, now):
 def run(*,day,strategy,identities,lots=3,capital=17000.,target_net=100.,
         latency_ms=1000,window_seconds=1,max_skew_seconds=2.,
         participation_pct=25.,slippage_bps=0.,broker_profile="zerodha",
-        progress=None,now=None,step_minutes=STEP_MINUTES,compare_delays=False):
+        progress=None,now=None,step_minutes=STEP_MINUTES,compare_delays=False,
+        step_seconds=None,study_start_ist=None):
     now=now or paper._now()
     chosen=date.fromisoformat(day)
     if chosen>now.astimezone(paper.IST).date():
@@ -198,15 +210,16 @@ def run(*,day,strategy,identities,lots=3,capital=17000.,target_net=100.,
         (max_skew_seconds,0,30,"leg skew"),(participation_pct,1,100,"participation"),
         (slippage_bps,0,500,"slippage")):
         paper._check(value,lo,hi,label)
-    if step_minutes not in (1,5,15):
-        raise ValueError("Choose 1, 5 or 15 minute decision spacing")
+    if step_minutes not in (1,5,15) or (step_seconds is not None and step_seconds not in (1,5,15,30,60,300,900)):
+        raise ValueError("Choose supported second or minute decision spacing")
+    stride=step_seconds if step_seconds is not None else step_minutes*60
     if progress:
         progress(0, "Inspecting saved depth coverage in read-only library")
     coverage=_coverage(chosen,identities,now)
     delays=LATENCIES_MS if compare_delays else (latency_ms,)
     # Use one cutoff and the longest delay for all cells. Never change the
     # eligible time sample when comparing faster and slower execution.
-    anchors=_anchors(chosen,now,max(delays),window_seconds,step_minutes)
+    anchors=_anchors(chosen,now,max(delays),window_seconds,step_minutes,step_seconds=step_seconds,study_start_ist=study_start_ist)
     cells=[(delay,h) for delay in delays for h in HORIZONS]
     by_cell={cell:[] for cell in cells}
     workers=_worker_count(len(anchors))
@@ -306,7 +319,7 @@ def run(*,day,strategy,identities,lots=3,capital=17000.,target_net=100.,
             "minimum_observed_entry_budget_inr":min((r["entry_risk_proxy"] for r in rows if r["entry_risk_proxy"] is not None),default=None),
             # A batch has at most ~17k paths. Return summaries rather than
             # duplicating thousands of licensed quote-derived rows in jobs.
-            "observations":rows if not compare_delays else []})
+            "observations":rows if not compare_delays and stride>=60 else []})
     if progress:
         progress(100,"Original-depth speed diagnostics complete")
     return {"day_ist":day,"strategy":strategy,"identities":identities,"lots":lots,"capital":capital,
@@ -314,13 +327,15 @@ def run(*,day,strategy,identities,lots=3,capital=17000.,target_net=100.,
             "participation_pct":participation_pct,"slippage_bps":slippage_bps,
             "max_skew_seconds":max_skew_seconds,"broker_profile":broker_profile,
             "decision_count":len(anchors),"matched_decisions":len(matched),"rows":summaries,
-            "coverage":coverage,"step_minutes":step_minutes,
+            "coverage":coverage,"step_minutes":stride/60,"step_seconds":stride,
+            "study_start_ist":study_start_ist,"study_window_minutes":15 if stride<60 else None,
             "latencies_ms":list(delays),"hold_seconds":list(HORIZONS),
             "compare_delays":bool(compare_delays),"configuration_count":len(cells),
             "worker_count":workers,
             "cutoff_utc":paper._iso(now),
             "actual_fills_observed":False,"broker_margin_verified":False,
-            "warning":"Fixed clock diagnostic for selected exact contracts, not an entry strategy or unbiased backtest. "
+            "warning":"Subminute spacing uses a bounded 15-minute anchor window; longer holds may extend beyond it. "
+            "Fixed clock diagnostic for selected exact contracts, not an entry strategy or unbiased backtest. "
             "First received original books after assumed reaction delay; observed quote delays are not broker execution times. "
             "Subsecond delay scenarios are sensitivity checks on sampled local receipt timestamps, not measured subsecond exchange execution. "
             "Marketable depth and fees are modeled, passive bid entry is a conditional counterfactual. "
