@@ -164,6 +164,15 @@ def repair(*, automatic: bool = False) -> dict:
 def recover_small_views_on_startup() -> dict:
     """Automatic crash recovery only for bounded, trustworthy local sources."""
     with shared_market_data.LOCK:
+        # Check size before PRAGMA quick_check. Large canonical libraries
+        # cannot be automatically reconstructed anyway; do not scan every
+        # saved page on startup just to discover the existing repair bound.
+        path=shared_market_data.database_path()
+        if not path.is_symlink() and not path.parent.is_symlink() and path.is_file():
+            wal=path.with_name(path.name+"-wal")
+            if path.stat().st_size+(wal.stat().st_size if wal.is_file() else 0)>MAX_AUTO_SOURCE_BYTES:
+                return {"state":"verification_deferred","changed":False,
+                        "reason":"Large original database requires explicit integrity verification."}
         check = inspect()
         if check["state"] != "needs_rebuild":
             return {"state": check["state"], "changed": False}
