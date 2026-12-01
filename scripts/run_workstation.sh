@@ -12,67 +12,86 @@ export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 info() { printf '\n==> %s\n' "$*"; }
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-# Preserve the existing Ubuntu setup logic; it installs Node/npm and a Python
-# virtual environment and runs a TypeScript build before starting any servers.
-info "Preparing Python and React environments"
-bash scripts/start.sh setup
-
+# Vite serves current source. Explicit setup/check and CI validate the build.
+info "Preparing Python and React dependencies"
+bash scripts/start.sh prepare
 test -x .venv/bin/uvicorn || fail "FastAPI dependencies missing from .venv"
-# Setup runs in a CHILD shell, so its PATH changes are not inherited.
-# Re-select exactly the same verified Node/npm pair in this parent process.
-# Offline mode only: the setup stage already downloaded it if necessary.
 source "$ROOT/scripts/node_runtime.sh"
 quantlab_activate_node_runtime "$ROOT" offline ||
-  fail "Node/npm toolchain not available after setup"
-info "Serving with Node $(node --version) and npm $(npm --version)"
+  fail "Node/npm toolchain not available after preparation"
 
-API_PID=""
-cleanup() {
-  if [ -n "$API_PID" ]; then
-    kill "$API_PID" 2>/dev/null || true
-    wait "$API_PID" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT INT TERM
-
-info "Starting local Python research API at http://127.0.0.1:8765"
-# Disable raw HTTP access logs: Kite's one-use request_token appears in a
-# local OAuth callback query string; that value must never reach console logs.
-.venv/bin/uvicorn workstation_api.app:app --host 127.0.0.1 --port 8765 --no-access-log &
-API_PID=$!
-# On existing market libraries, importing analytics and reconciling the
-# source-backed SQLite tables can take longer than 10 seconds. Do not kill
-# a healthy worker solely because application startup took slightly longer.
-# A wall-clock deadline prevents every curl request from extending the wait.
 API_READY_TIMEOUT_SECONDS="${QUANTLAB_API_READY_TIMEOUT_SECONDS:-120}"
 case "$API_READY_TIMEOUT_SECONDS" in
-  ''|*[!0-9]*) fail "QUANTLAB_API_READY_TIMEOUT_SECONDS must be 10–600" ;;
+  ''|*[!0-9]*) fail "QUANTLAB_API_READY_TIMEOUT_SECONDS must be 10-600" ;;
 esac
 if [ "$API_READY_TIMEOUT_SECONDS" -lt 10 ] ||
    [ "$API_READY_TIMEOUT_SECONDS" -gt 600 ]; then
-  fail "QUANTLAB_API_READY_TIMEOUT_SECONDS must be 10–600"
+  fail "QUANTLAB_API_READY_TIMEOUT_SECONDS must be 10-600"
 fi
+# Avoid starting a second recorder or opening a stale server.
+.venv/bin/python - <<'PY' || fail "Port 5173 or 8765 is occupied; stop the previous workstation first."
+import socket
+for port in (5173,8765):
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        s.bind(("127.0.0.1",port))
+PY
+
+API_PID=""
+UI_PID=""
+cleanup() {
+  trap - EXIT INT TERM
+  for pid in "$UI_PID" "$API_PID"; do
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  done
+  for pid in "$UI_PID" "$API_PID"; do
+    if [ -n "$pid" ]; then wait "$pid" 2>/dev/null || true; fi
+  done
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Both servers start in parallel; never wait for SQLite to serve the shell.
+info "Starting React/Vite workspace at http://127.0.0.1:5173"
+node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173 --strictPort &
+UI_PID=$!
+info "Starting local Python research API in parallel"
+# No raw HTTP access logs (local OAuth callbacks can contain secrets).
+.venv/bin/uvicorn workstation_api.app:app --host 127.0.0.1 --port 8765 --no-access-log &
+API_PID=$!
+info "Open http://127.0.0.1:5173 (engine initialization continues independently)"
+info "Press Ctrl+C to stop both local servers"
+UI_DEADLINE=$((SECONDS+30))
+while :; do
+  kill -0 "$UI_PID" 2>/dev/null || fail "Vite exited; inspect frontend error above"
+  kill -0 "$API_PID" 2>/dev/null || fail "Python API exited; inspect backend error above"
+  if curl --fail --silent --max-time 3 http://127.0.0.1:5173/ >/dev/null; then break; fi
+  if [ "$SECONDS" -ge "$UI_DEADLINE" ]; then fail "Vite did not start; inspect frontend error above"; fi
+  sleep 1
+done
+if [ "${QUANTLAB_OPEN_BROWSER:-1}" = 1 ] &&
+   [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+  xdg-open http://127.0.0.1:5173 >/dev/null 2>&1 &
+fi
+
 API_READY_DEADLINE=$((SECONDS + API_READY_TIMEOUT_SECONDS))
 API_LAST_STATUS_AT=$SECONDS
+warned=0
 while :; do
-  kill -0 "$API_PID" 2>/dev/null ||
-    fail "Python API exited during startup; check the FastAPI error above"
-  if curl --fail --silent --max-time 3 \
-      http://127.0.0.1:8765/api/health >/dev/null; then
-    break
+  kill -0 "$API_PID" 2>/dev/null || fail "Python API exited during startup; check FastAPI logs"
+  kill -0 "$UI_PID" 2>/dev/null || fail "Vite exited; check frontend logs"
+  if curl --fail --silent --max-time 3 http://127.0.0.1:8765/api/ready >/dev/null; then break; fi
+  if [ "$SECONDS" -ge "$API_READY_DEADLINE" ] && [ "$warned" = 0 ]; then
+    info "Engine startup is unusually slow; browser remains open. Inspect FastAPI logs for details."
+    warned=1
   fi
-  if [ "$SECONDS" -ge "$API_READY_DEADLINE" ]; then
-    fail "Python API health endpoint still unavailable after ${API_READY_TIMEOUT_SECONDS}s; check FastAPI logs above. Use two terminals to start the API separately for diagnosis."
-  fi
-  if [ $((SECONDS - API_LAST_STATUS_AT)) -ge 15 ]; then
-    info "Python API still starting; large saved market databases can delay readiness"
+  if [ $((SECONDS-API_LAST_STATUS_AT)) -ge 15 ]; then
+    info "Python API still starting; browser shows initialization status"
     API_LAST_STATUS_AT=$SECONDS
   fi
   sleep 1
 done
-info "Python API healthy; starting browser UI"
-
-info "Starting the React/Vite RESEARCH WORKSTATION"
-info "Open http://127.0.0.1:5173"
-info "Press Ctrl+C to stop both local servers"
-npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+info "Python API healthy; browser connects automatically"
+# Keep both children supervised, even after readiness. Any exit stops the other.
+wait -n "$UI_PID" "$API_PID" || fail "A workstation server exited; inspect logs above"
