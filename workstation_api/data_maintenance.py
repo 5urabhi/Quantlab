@@ -362,6 +362,13 @@ def credentials_verified():
         cfg=config()
         if not cfg["enabled"]:
             return False
+        from . import intraday_catchup
+        current=intraday_catchup.status()
+        if current.get("reason")=="dhan_connection_unverified" and current.get("state")=="partial":
+            current["next_due_utc"]=_now().isoformat()
+            current["reason"]="credentials_verified"
+            intraday_catchup._save(current)
+            WAKE.set()
         state=_state()
         last=state.get("last_run") or {}
         due,reason=_effective_schedule(state)
@@ -1013,8 +1020,11 @@ def _worker(submit,submit_catchup=None):
                 # New process / session / authorization gets one fixed
                 # completed-minute snapshot, not a moving download target.
                 scope=(_local(now).date(),cfg["enabled"],cfg["index"],cfg["constituents"],cfg["bank_panel"])
-                if scope!=launch_scope and intraday_catchup.begin(cfg,now):
-                    launch_scope=scope
+                if scope!=launch_scope:
+                    if intraday_catchup.begin(cfg,now):
+                        launch_scope=scope
+                    elif not cfg["enabled"] or not cfg["index"]:
+                        launch_scope=None
                 if intraday_catchup.due(cfg,now):
                     submit_catchup()
                     WAKE.wait(30)
