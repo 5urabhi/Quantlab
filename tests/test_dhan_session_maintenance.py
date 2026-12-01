@@ -31,6 +31,8 @@ class RenewalTests(TestCase):
         session.BLOCKED_FINGERPRINT = ""
         session.BLOCKED_UNTIL = 0
         session.COOLDOWN_UNTIL = 0
+        session.PENDING_ROTATION = None
+        self.addCleanup(setattr,session,"PENDING_ROTATION",None)
         market=patch.object(session.auto_option_depth,"_market_open",return_value=False)
         market.start();self.addCleanup(market.stop)
 
@@ -193,3 +195,92 @@ class RenewalTests(TestCase):
             self.assertTrue(status["enabled"])
             self.assertNotIn("VALID_OLD_TOKEN_123456789",str(status))
             check.assert_not_called()
+
+
+    def test_rotation_retries_failed_save_without_second_provider_request(self):
+        old="VALID_OLD_DHAN_WEB_TOKEN_123456789"
+        new="VALID_NEW_DHAN_WEB_TOKEN_123456789"
+        with TemporaryDirectory() as temp:
+            root=Path(temp);target=root/".env"
+            target.write_text("DHAN_ACCESS_TOKEN="+old+"\n")
+            target.chmod(0o600)
+            with patch.object(session.service,"ROOT",root), \
+                 patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+                 patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":old}), \
+                 patch.object(session.dhan_auth,"check_profile",return_value={"ok":True,"token_valid":True,
+                              "seconds_remaining":2400}), \
+                 patch.object(session.dhan_option_chain,"_client_id",return_value="1000001234"), \
+                 patch.object(session,"set_key",side_effect=OSError("simulated disk write failure")):
+                result=session.maintain(opener=lambda *a,**kw:MockResponse({"data":{"accessToken":new}}))
+                self.assertEqual(result["state"],"renewed_memory_only")
+                self.assertEqual(os.environ["DHAN_ACCESS_TOKEN"],new)
+                self.assertEqual(dotenv_values(target)["DHAN_ACCESS_TOKEN"],old)
+                self.assertIsNotNone(session.PENDING_ROTATION)
+            with patch.object(session.service,"ROOT",root), \
+                 patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+                 patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":new}), \
+                 patch.object(session.dhan_auth,"check_profile",return_value={"ok":True,"token_valid":True,
+                              "seconds_remaining":86000}), \
+                 patch.object(session.dhan_option_chain,"_client_id") as ident:
+                def never_rotate(*args,**kwargs):
+                    self.fail("Replacement already received; do not contact RenewToken again")
+                result=session.maintain(opener=never_rotate)
+                self.assertEqual(result["state"],"renewed")
+                self.assertEqual(dotenv_values(target)["DHAN_ACCESS_TOKEN"],new)
+                self.assertIsNone(session.PENDING_ROTATION)
+                ident.assert_not_called()
+                history=(root/".local-state"/"dhan-renewal-history.jsonl").read_text()
+                self.assertNotIn(old,history)
+                self.assertNotIn(new,history)
+                self.assertNotIn("1000001234",history)
+                self.assertIn("renewed_memory_only",history)
+                self.assertIn("nested_accessToken",history)
+                self.assertIn("replacement_saved",history)
+
+    def test_unrecognized_success_response_is_audited_without_body(self):
+        old="VALID_OLD_DHAN_WEB_TOKEN_123456789"
+        secret="secret_body_do_not_log"
+        with TemporaryDirectory() as temp:
+            root=Path(temp);target=root/".env"
+            target.write_text("DHAN_ACCESS_TOKEN="+old+"\n");target.chmod(0o600)
+            with patch.object(session.service,"ROOT",root), \
+                 patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+                 patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":old}), \
+                 patch.object(session.dhan_auth,"check_profile",return_value={"ok":True,"token_valid":True,
+                              "seconds_remaining":2400}), \
+                 patch.object(session.dhan_option_chain,"_client_id",return_value="1000001234"):
+                result=session.maintain(opener=lambda *a,**kw:MockResponse({"message":secret}))
+                self.assertEqual(result["state"],"renewal_response_invalid")
+                self.assertEqual(dotenv_values(target)["DHAN_ACCESS_TOKEN"],old)
+                history=(root/".local-state"/"dhan-renewal-history.jsonl").read_text()
+                self.assertIn("missing_accessToken",history)
+                self.assertNotIn(secret,history)
+                self.assertNotIn(old,history)
+                self.assertNotIn(secret,str(result))
+
+    def test_blocked_renewal_still_checks_for_invalidated_token(self):
+        from hashlib import sha256
+        import time
+        old="VALID_OLD_DHAN_WEB_TOKEN_123456789"
+        session.BLOCKED_FINGERPRINT=sha256(old.encode()).hexdigest()
+        session.BLOCKED_UNTIL=time.monotonic()+900
+        with patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+             patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":old}), \
+             patch.object(session.dhan_auth,"check_profile",return_value={"ok":False,"token_valid":False}), \
+             patch.object(session,"_rotate") as rotate:
+            self.assertEqual(session.maintain()["state"],"reauthorization_required")
+            rotate.assert_not_called()
+
+    def test_force_does_not_bypass_authorization_or_market_guard(self):
+        with patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":False}), \
+             patch.object(session.dhan_auth,"check_profile") as check:
+            self.assertEqual(session.maintain(force=True)["state"],"not_authorized")
+            check.assert_not_called()
+        with patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+             patch.object(session.auto_option_depth,"_market_open",return_value=True), \
+             patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":"VALID_OLD_TOKEN_123456789"}), \
+             patch.object(session.dhan_auth,"check_profile",return_value={"ok":True,"token_valid":True,"seconds_remaining":36000}), \
+             patch.object(session,"_local_credentials_match",return_value=True), \
+             patch.object(session,"_rotate") as rotate:
+            self.assertEqual(session.maintain(force=True)["state"],"waiting_for_quiet_window")
+            rotate.assert_not_called()
