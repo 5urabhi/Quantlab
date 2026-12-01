@@ -314,6 +314,13 @@ class DhanDownloadRequest(BaseModel):
         return self
 
 
+@app.get("/api/ready")
+def readiness():
+    # Uvicorn only serves requests after mandatory lifespan startup completes.
+    # Unlike /api/health this never scans saved datasets or research runs.
+    return {"ok": True, "mode": "local", "broker_orders_enabled": False}
+
+
 @app.get("/api/health")
 def health():
     return {
