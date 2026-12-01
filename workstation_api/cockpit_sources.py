@@ -243,7 +243,7 @@ def prepare_local(identities: list[str] | None = None, *, progress=None) -> dict
     }
 
 
-def download_spot(identity: str, from_date: str, to_date: str, *, progress=None) -> dict:
+def download_spot(identity: str, from_date: str, to_date: str, *, progress=None, completed_before_utc=None) -> dict:
     """Only a user-approved Dhan IDX_I download; never synthesize index from stocks."""
     if identity not in INDEX_IDENTITIES:
         raise ValueError("Select BANKNIFTY or NIFTY 50 spot index")
@@ -258,6 +258,7 @@ def download_spot(identity: str, from_date: str, to_date: str, *, progress=None)
     result = index_spot.download({
         "id": "batch_" + uuid.uuid4().hex[:16], "selection": selection,
         "from_date": from_date, "to_date": to_date, "interval": 1,
+        **({"completed_before_utc":completed_before_utc} if completed_before_utc is not None else {}),
     })
     if result.get("status") != "complete":
         raise ValueError("Original Dhan index spot could not be downloaded: " +
