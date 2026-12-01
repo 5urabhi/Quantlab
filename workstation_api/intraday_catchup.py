@@ -203,7 +203,11 @@ def run(*,progress=None,now=None):
                         reason=fail(identity,exc)
                         _save(report)
                         if reason:return report
-                record(identity,observed,expected,requested)
+                if sources.get(identity,{}).get("state")!="blocked" or requested or observed>0:
+                    record(identity,observed,expected,requested)
+                else:
+                    sources[identity].update(observed=observed,expected=expected,missing=expected-observed,requested=False)
+                    _save(report)
         if not any(sources.get(k,{}).get("observed",0)>0 for k in dm.INDEX_IDENTITIES):
             reason="no_observed_session_yet"
             return report
@@ -219,7 +223,7 @@ def run(*,progress=None,now=None):
                 return report
             report["membership_unavailable"]=False
             bank_count=0
-            for identity,row in rows.items():
+            for identity,row in sorted(rows.items(),key=lambda item:(attempts.get(item[0],0),item[0])):
                 if not eligible(identity):continue
                 if bank_count>=MAX_BANKS_PER_PASS:
                     reason="more_current_session_banks";break
