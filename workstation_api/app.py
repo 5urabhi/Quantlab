@@ -1816,6 +1816,8 @@ class SpreadSpeedRequest(BaseModel):
     latency_ms: int=Field(default=1000,ge=0,le=60000)
     window_seconds: int=Field(default=1,ge=1,le=30)
     step_minutes: Literal[1,5,15]=5
+    step_seconds: Literal[1,5,15,30,60,300,900] | None=None
+    study_start_ist: str | None=Field(default=None,pattern=r"^\\d{2}:\\d{2}$")
     compare_delays: bool=False
     max_skew_seconds: float=Field(default=2,ge=0,le=30,allow_inf_nan=False)
     participation_pct: float=Field(default=25,ge=1,le=100,allow_inf_nan=False)
