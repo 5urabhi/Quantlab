@@ -7,6 +7,7 @@ option books, or unknown membership.
 """
 from datetime import date, datetime, timedelta, timezone
 import logging
+from threading import Lock
 
 from . import (data_maintenance as dm, cockpit_sources, market_patterns as mp,
                dhan_workspace as dw, banknifty_constituents as members,
@@ -18,6 +19,7 @@ MAX_BANKS_PER_PASS=4
 MAX_ATTEMPTS=3
 RETRY=timedelta(minutes=5)
 NAME="current_session"
+RUN_LOCK=Lock()
 
 
 def target(now):
@@ -45,6 +47,15 @@ def _save(report):
 
 
 def begin(cfg,now):
+    if not RUN_LOCK.acquire(blocking=False):
+        return False
+    try:
+        return _begin(cfg,now)
+    finally:
+        RUN_LOCK.release()
+
+
+def _begin(cfg,now):
     wanted=target(now)
     if not cfg["enabled"] or not cfg["index"] or wanted is None:
         return False
@@ -142,6 +153,11 @@ def _bank_rows(cfg,day,now):
 
 
 def run(*,progress=None,now=None):
+    with RUN_LOCK:
+        return _run(progress=progress,now=now)
+
+
+def _run(*,progress=None,now=None):
     now=now or dm._now()
     cfg=dm.config()
     report=status()
