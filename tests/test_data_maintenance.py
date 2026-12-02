@@ -475,3 +475,23 @@ class MaintenanceTests(TestCase):
         with patch.object(m,"_now",return_value=self.now):
             m.request_check()
         self.assertEqual(m._state()["next_due_utc"],state["next_due_utc"])
+
+    def test_legacy_checked_bank_coverage_schedules_policy_refresh(self):
+        cfg={**m.DEFAULT,"enabled":True,"bank_panel":True}
+        member={"session_policy":"old_policy","expected_observed_index_sessions":1}
+        state={"target":m._target(self.now),"schedule_version":m.SCHEDULE_VERSION,
+               "coverage_config":cfg,"next_due_reason":"all_authorized_scopes_checked",
+               "next_due_utc":(self.now+timedelta(hours=23)).isoformat(),
+               "last_run":{"state":"checked","sources":{}},
+               "coverage_sources":{"constituents":{"members":{"BANK":member}},
+                                   "bank_panel":{"members":{"BANK":member}}}}
+        self.assertTrue(m._due(cfg,state,self.now))
+        state["next_due_reason"]="provider_rate_limit"
+        self.assertFalse(m._due(cfg,state,self.now))
+        state["next_due_reason"]="all_authorized_scopes_checked"
+        state["last_run"]["state"]="blocked"
+        self.assertFalse(m._due(cfg,state,self.now))
+        state["last_run"]["state"]="checked"
+        member["session_policy"]=m.sessions.BANK_POLICY
+        self.assertFalse(m._due(cfg,state,self.now))
+        self.assertFalse(m._due({**cfg,"enabled":False},state,self.now))

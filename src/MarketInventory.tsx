@@ -30,6 +30,8 @@ function exportJSON(name:string,value:unknown){
 }
 export default function MarketInventory({compact=false,onAcquire,onReplay,onModels}:{compact?:boolean;onAcquire?:()=>void;onReplay?:()=>void;onModels?:()=>void}){
  const [repair,setRepair]=useState(false)
+ const [view,setView]=useState<'overview'|'timeline'|'records'>('overview')
+ const [category,setCategory]=useState(categories[0].title)
  const [source,setSource]=useState('all')
  const [search,setSearch]=useState('')
  const [query,setQuery]=useState('')
@@ -58,25 +60,29 @@ export default function MarketInventory({compact=false,onAcquire,onReplay,onMode
    void marketApi<Records>('/api/data-manager/inventory/records?'+params,{signal:c.signal}).then(r=>{if(alive)setRecords(r)}).catch(e=>{if(alive)setRecordError(readableError(e))}).finally(()=>{if(alive)setRecordBusy(false)})
    return()=>{alive=false;c.abort()}
  },[entry,before])
- const choose=(id:string)=>{setSource(id);setPage(1)}
+ const choose=(id:string)=>{setSource(id);setPage(1);const group=categories.find(g=>g.ids.includes(id));if(group)setCategory(group.title)}
+ const inspect=(id:string)=>{choose(id);setView('records')}
  const current=report?.sources.find(s=>s.id===source)
  const rowsMatch=report&&(!busy&&!error)
  const active=report?.sources.filter(s=>s.count!==null&&s.count>0).length||0
  const unresolved=report?.sources.filter(s=>['partial','not_verified'].includes(s.state)).length||0
  return <section className="mi-shell" aria-label="Unified saved market data inventory">
-   <header className="mi-head"><div><small><Database size={15}/> UNIFIED DATA INVENTORY</small><h2>{compact?'Stored observation coverage':'Your complete market data library'}</h2><p>See what is actually stored across historical downloads and the automatic recorder. No new download or duplicate dataset is created by this view.</p></div><div className="mi-head-actions"><button className="ws-button" type="button" disabled={busy} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={15}/>{busy?'Inspecting…':'Refresh inventory'}</button><button type="button" className="ws-button primary" aria-expanded={repair} onClick={()=>setRepair(v=>!v)}>{repair?'Close manual repair':'Manual repair & inspection'} <ArrowRight size={15}/></button></div></header>
-   {!compact&&<MarketMaintenance onDone={()=>setRefresh(v=>v+1)}/>}
-   {repair&&<TradingDataRepair sources={report?.sources||[]} onOpenStocks={onAcquire} onInspect={id=>{choose(id);setRepair(false)}} onDone={()=>setRefresh(v=>v+1)}/>}
+   <header className="mi-head"><div><small><Database size={15}/> UNIFIED DATA INVENTORY</small><h2>{compact?'Stored observation coverage':'Saved market data'}</h2><p>See what is actually stored across historical downloads and the automatic recorder. No new download or duplicate dataset is created by this view.</p></div><div className="mi-head-actions"><button className="ws-button" type="button" disabled={busy} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={15}/>{busy?'Inspecting…':'Refresh inventory'}</button><button type="button" className="ws-button primary" aria-expanded={repair} onClick={()=>setRepair(v=>!v)}>{repair?'Close manual repair':'Manual repair & inspection'} <ArrowRight size={15}/></button></div></header>
    <div className="mi-kpis">
      <div><span><HardDrive size={15}/> Logical library</span><strong>dhan_shared</strong><small>Original records + source receipts</small></div>
      <div><span>Data types with saved rows</span><strong>{report?active+' / '+report.sources.length:'—'}</strong><small>Not a sum of overlapping records</small></div>
      <div><span>Needs further inspection</span><strong>{report?unresolved:'—'}</strong><small>Bounded or unavailable reads</small></div>
      <div><span><Clock3 size={15}/> Inventory checked</span><strong className="mi-time">{stamp(report?.checked_utc)}</strong><small>{report?'Cached '+report.cache_age_seconds+' seconds at response':'Reading local storage'}</small></div>
    </div>
+   {!compact&&<nav className="mi-view-nav" aria-label="Market library views">{(['overview','timeline','records'] as const).map(key=><button key={key} type="button" aria-pressed={view===key} className={view===key?'active':''} onClick={()=>setView(key)}>{key==='overview'?'Overview & maintenance':key==='timeline'?'Coverage timeline':'Data types & records'}</button>)}</nav>}
+   {!compact&&<div className="mi-view-panel" hidden={view!=='overview'}><MarketMaintenance onDone={()=>setRefresh(v=>v+1)}/></div>}
+   {repair&&<TradingDataRepair sources={report?.sources||[]} onOpenStocks={onAcquire} onInspect={id=>{inspect(id);setRepair(false)}} onDone={()=>setRefresh(v=>v+1)}/>}
    {error&&<p role="alert" className="mi-error">{error} {report?'Previously inspected inventory remains visible; refresh before relying on it.':''}</p>}
    {busy&&<p role="status" className="mi-caption">Inspecting saved storage. Large tables have bounded reads to protect the recorder.</p>}
-   {report&&<>{!compact&&<MarketInventoryCharts sources={report.sources} onChoose={choose}/>}<div className="mi-section-title"><div><h3>Coverage by data type</h3><p>First and last observed values use the stated timestamp basis. Gaps may exist between them.</p></div><button type="button" className="ws-button" onClick={()=>exportJSON('quantlab-market-coverage.json',{checked_utc:report.checked_utc,sources:report.sources,note:report.note})}><Download size={14}/> Export coverage</button></div>
-     {categories.map(group=><div key={group.title} className="mi-category"><h4>{group.title}</h4><div className="mi-coverage-grid">
+   {report&&!compact&&<div className="mi-view-panel" hidden={view!=='timeline'}><MarketInventoryCharts sources={report.sources} onChoose={inspect}/></div>}
+   {report&&(compact||view==='records')&&<><div className="mi-section-title"><div><h3>Coverage by data type</h3><p>First and last observed values use the stated timestamp basis. Gaps may exist between them.</p></div><button type="button" className="ws-button" onClick={()=>exportJSON('quantlab-market-coverage.json',{checked_utc:report.checked_utc,sources:report.sources,note:report.note})}><Download size={14}/> Export coverage</button></div>
+     <nav className="mi-view-nav mi-category-nav" aria-label="Data categories">{[...categories.map(g=>g.title),'All'].map(name=><button key={name} type="button" aria-pressed={category===name} className={category===name?'active':''} onClick={()=>setCategory(name)}>{name}</button>)}</nav>
+     {categories.filter(group=>category==='All'||group.title===category).map(group=><div key={group.title} className="mi-category"><h4>{group.title}</h4><div className="mi-coverage-grid">
        {group.ids.map(id=>report.sources.find(s=>s.id===id)).filter((s):s is Source=>!!s).map(s=><button type="button" key={s.id} className={'mi-coverage-card '+(source===s.id?'selected':'')} aria-pressed={source===s.id} aria-label={'View '+s.label+' coverage'} onClick={()=>choose(s.id)}>
          <div className="mi-card-top"><strong>{s.label}</strong><span className={'mi-state '+s.state}>{stateText(s.state)}</span></div><div className="mi-count">{s.sample_present&&s.count==null?"Records found":fmt(s.count)} <small>{s.sample_present&&s.count==null?"count unverified":s.unit}</small></div>
          <div className="mi-range"><span>First</span><b>{stamp(s.first)}</b><span>Last</span><b>{stamp(s.last)}</b></div><footer>{s.groups} groups · {s.storage}<ArrowRight size={14}/></footer>

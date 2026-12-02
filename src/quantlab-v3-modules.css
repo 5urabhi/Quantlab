@@ -164,3 +164,48 @@
 @media(max-width:420px){
   .ws-v2.ql-v3 .ql-v3-model-catalog .ql-catalog-categories{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Data Center: graphite surfaces, compact navigation, preserve warning/error/success colors. */
+.ws-v2.ql-v3 :is(.mdw-root,.qm-root,.ml-root,.dh-workspace,.mi-shell){min-width:0;max-width:100%;color:var(--ql-text)}
+.ws-v2.ql-v3 :is(.mdw-card,.mdw-hero,.mdw-tabs,.mdw-steps,.mdw-options,.mdw-details,.mdw-plan,.mdw-plan-stats>div,.mdw-model-readiness>div,.mdw-dataset,.mdw-batch-detail,.mdw-batch-stats>div,.mdw-advanced,.mdw-connect-form,.mdw-extension,.ml-summary,.ml-table-wrap,.ml-advanced,.qm-datasets>button,.qm-scroll,.qm-quality,.qm-details,.qm-file,.qm-job,.qm-event,.qm-source-chain>div,.qm-acquire-metrics>div,.qm-readiness-row,.dh-hero,.dh-connect,.dh-panel,.dh-mode,.mdw-library-disclosure){background:var(--ql-panel);border-color:var(--ql-border);color:var(--ql-text);box-shadow:none;border-radius:8px}
+.ws-v2.ql-v3 :is(.mdw-hero p,.mdw-choice small,.mdw-help,.mdw-footnote,.mdw-dataset-body>small,.mdw-dataset-body>p,.mdw-batch-list small,.mdw-plan-stats small,.ml-summary small,.ml-summary p:not(.ml-note),.ml-filters label,.ml-table td small,.ml-advanced>p,.ml-import p,.qm-dataset-name small,.qm-job small,.qm-event small,.qm-quality p,.qm-quality small,.dh-hero p,.dh-stage p,.dh-mode small){color:var(--ql-muted)}
+.ws-v2.ql-v3 :is(.mdw-root,.qm-root,.ml-root,.dh-workspace,.mi-shell) :is(input:not([type=checkbox]):not([type=radio]),select,textarea){background:var(--ql-bg);color:var(--ql-text);border-color:var(--ql-border);max-width:100%;min-width:0}
+.ws-v2.ql-v3 :is(.mdw-root,.qm-root,.ml-root,.dh-workspace,.mi-shell) :is(button,input,select,textarea,summary):focus-visible{outline:2px solid var(--ql-accent);outline-offset:2px}
+.ws-v2.ql-v3 :is(.mdw-root,.qm-root,.dh-workspace,.mi-shell) input[type=checkbox]{accent-color:var(--ql-accent)}
+.ws-v2.ql-v3 :is(.mdw-button:not(.danger),.mdw-dataset-actions button:not(.mdw-delete),.mdw-batch-list button,.mdw-advanced-actions button,.ml-pager button,.qm-tabs button,.qm-pager button,.qm-toolbar form button,.dh-small-btn:not(.primary)){background:var(--ql-raised);border-color:var(--ql-border);color:var(--ql-text)}
+.ws-v2.ql-v3 :is(.mdw-tabs button.active,.mdw-batch-list button.active,.mdw-advanced-actions button.active,.ml-groups button.active,.qm-tabs button.active,.dh-mode.active){background:var(--ql-accent-soft);border-color:var(--ql-accent);color:var(--ql-accent);box-shadow:none}
+.ws-v2.ql-v3 :is(.mdw-primary,.mdw-step-actions .mdw-button.next,.dh-small-btn.primary,.dh-primary){background:var(--ql-accent);border-color:var(--ql-accent);color:var(--ql-bg)}
+.ws-v2.ql-v3 :is(.mdw-choice-icon,.mdw-dataset-icon,.qm-dataset-icon,.dh-mode-icon,.dh-stage>span,.mdw-steps span){background:var(--ql-raised);color:var(--ql-accent);border-color:var(--ql-border)}
+.ws-v2.ql-v3 :is(.mdw-choice.selected .mdw-choice-icon,.dh-mode.active .dh-mode-icon,.dh-mode-selected,.mdw-steps .active span){background:var(--ql-accent);color:var(--ql-bg)}
+.ws-v2.ql-v3 :is(.ml-table thead,.qm-scroll th,.mi-table-scroll th){background:var(--ql-raised);color:var(--ql-muted)}
+.ws-v2.ql-v3 :is(.ml-table td,.qm-scroll td,.qm-scroll th,.ml-groups,.ml-import,.mdw-steps>button:not(:last-child):after){border-color:var(--ql-border)}
+.ws-v2.ql-v3 :is(.ml-table tbody tr:hover,.qm-scroll tr:hover td,.mdw-choice:hover,.dh-mode:hover){background:var(--ql-raised)}
+.ws-v2.ql-v3 :is(.mdw-progress span,.dh-mode-selected){background:var(--ql-accent)}
+.ws-v2.ql-v3 .mi-shell{gap:12px}
+.ws-v2.ql-v3 .mi-head{padding:16px;gap:12px}
+.ws-v2.ql-v3 .mi-head h2{font-size:22px;margin:6px 0}
+.ws-v2.ql-v3 .mi-kpis>div{padding:12px;gap:5px}
+.ws-v2.ql-v3 .mi-view-panel[hidden]{display:none}
+.ws-v2.ql-v3 .mi-view-panel{min-width:0}
+.ws-v2.ql-v3 .mi-view-nav{display:flex;gap:6px;flex-wrap:wrap;padding:6px;background:var(--ql-panel);border:1px solid var(--ql-border);border-radius:8px}
+.ws-v2.ql-v3 .mi-view-nav button{padding:9px 13px;border:1px solid transparent;background:transparent;color:var(--ql-muted);border-radius:6px;font:inherit;font-size:12px;font-weight:650}
+.ws-v2.ql-v3 .mi-view-nav button:hover{color:var(--ql-text);background:var(--ql-raised)}
+.ws-v2.ql-v3 .mi-view-nav button.active{color:var(--ql-accent);background:var(--ql-accent-soft);border-color:var(--ql-accent)}
+.ws-v2.ql-v3 .mi-repair-card>.mi-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ws-v2.ql-v3 .mi-maintenance-overview{padding:10px;gap:10px;background:var(--ql-bg)}
+.ws-v2.ql-v3 .mi-maintenance-option{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:10px;gap:8px;background:var(--ql-panel)}
+.ws-v2.ql-v3 .mi-maintenance-option> :not(.mi-maintenance-meter){grid-column:1/-1}
+.ws-v2.ql-v3 .mi-maintenance-meter{padding:9px;gap:5px}
+.ws-v2.ql-v3 .mi-maintenance-meter:has(.mi-meter-unknown) .mi-meter-label strong{color:var(--ql-muted)}
+.ws-v2.ql-v3 .mi-maintenance-bank-grid>div{min-width:0;display:grid;gap:6px}
+.ws-v2.ql-v3 .mi-timeline-axis{display:grid;grid-template-columns:minmax(120px,1fr) minmax(60px,2fr) minmax(120px,1fr);gap:12px;padding:0 8px}
+.ws-v2.ql-v3 .mi-timeline-axis>div{display:flex;justify-content:space-between;gap:8px;margin:0 5px}
+.ws-v2.ql-v3 .mi-timeline-row{padding:6px 8px}
+.ws-v2.ql-v3 .mi-timeline-row strong{font-size:12px}
+.ws-v2.ql-v3 .mi-timeline-dates{font-size:11px;font-variant-numeric:tabular-nums}
+.ws-v2.ql-v3 :is(.mi-repair-card,.mi-visuals,.mdw-library-disclosure) summary{cursor:pointer;color:var(--ql-text);font-size:12px;font-weight:650;padding:6px 0}
+.ws-v2.ql-v3 .mdw-library-disclosure{padding:12px;margin-top:10px;border:1px solid var(--ql-border)}
+.ws-v2.ql-v3 .mdw-library-disclosure>section{margin-top:10px}
+.ws-v2.ql-v3 .mi-activity-disclosure:not([open]){padding:10px 12px}
+@media(max-width:1000px){.ws-v2.ql-v3 .mi-maintenance-option{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.ws-v2.ql-v3 .mi-repair-card>.mi-kpis{grid-template-columns:minmax(0,1fr)}.ws-v2.ql-v3 .mi-timeline-axis{grid-template-columns:minmax(0,1fr)}.ws-v2.ql-v3 .mi-timeline-axis>span{display:none}.ws-v2.ql-v3 .mi-view-nav button{flex:1 1 auto}}

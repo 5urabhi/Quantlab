@@ -36,6 +36,7 @@ function bankMinutes(v:BankMember):number|null{
 function BankCoverage({source,label}:{source:EquityStatus;label:string}){
  const rows=Object.entries(source.members||{}),total=rows.reduce((s,[,v])=>s+v.expected_observed_index_sessions,0)
  const legacy=rows.some(([,v])=>bankExpected(v)===null)
+ const unavailable=rows.filter(([,v])=>v.complete_sessions===null).length
  const known=rows.reduce((s,[,v])=>s+(v.complete_sessions??0),0)
  const minutes=rows.map(([,v])=>bankMinutes(v))
  const observed=minutes.reduce<number>((s,n)=>s+(n??0),0)
@@ -43,8 +44,8 @@ function BankCoverage({source,label}:{source:EquityStatus;label:string}){
  const expected=rows.reduce((s,[,v])=>s+(bankExpected(v)??0),0)
  const waiting=!legacy&&source.retryable_member_session_gaps===0&&(source.observed_member_session_gaps??0)>0
  const repairDates=rows.flatMap(([,v])=>v.next_repair_utc?[v.next_repair_utc]:[]).sort()
- return <><CoverageBar label={label+' · observed minutes'} done={!legacy&&rows.length&&unknown<rows.length?observed:null} total={!legacy&&rows.length?expected:null} note={legacy?'Awaiting dated NSE session re-audit':unknown?unknown+' unverified banks; verified lower bound':fmt(expected-observed)+' missing continuous-trading minute slots'}/>
- <CoverageBar label={label+' · complete sessions'} done={!legacy&&rows.length?known:null} total={rows.length?total:null} note="All scheduled minutes; NSE CAS bank sessions are 360 minutes from Aug 3 through Dec 6, 2026, otherwise 375"/>
+ return <><CoverageBar label={label+' · observed minutes'} done={!legacy&&rows.length&&unknown<rows.length?observed:null} total={!legacy&&rows.length?expected:null} note={legacy?'Awaiting dated NSE session re-audit':!rows.length?(source.reason||'No dated bank scope verified yet'):unknown?unknown+' unverified banks; verified lower bound':fmt(expected-observed)+' missing continuous-trading minute slots'}/>
+ <CoverageBar label={label+' · complete sessions'} done={!legacy&&rows.length&&unavailable<rows.length?known:null} total={rows.length?total:null} note={legacy?'Awaiting dated NSE session re-audit':unavailable?unavailable+' banks unavailable; verified lower bound':'All scheduled continuous-trading minutes; per-date session policy applied'}/>
  {waiting&&<small className="mi-caption">No eligible session repairs now. Previously attempted gaps are on repair cooldown{repairDates.length?' · next eligible '+local(repairDates[0]):''}. Missing minutes are not filled synthetically.</small>}
  {rows.length>0&&<details><summary>Individual bank progress</summary><div className="mi-maintenance-bank-grid">{rows.map(([name,v])=><div key={name}><CoverageBar label={name+' · observed minutes'} done={bankMinutes(v)} total={bankExpected(v)}/><CoverageBar label={name+' · complete sessions'} done={bankExpected(v)===null?null:v.complete_sessions} total={v.expected_observed_index_sessions} note={v.session_policy===BANK_SESSION_POLICY&&v.incomplete_session_minute_counts?Object.entries(v.incomplete_session_minute_counts).sort((a,b)=>b[1]-a[1]).map(([minutes,days])=>days+' partial sessions × '+minutes+' observed minutes').join(' · '):undefined}/>{v.scheduled_session_minute_counts?<small className="mi-caption">Schedule: {Object.entries(v.scheduled_session_minute_counts).map(([minutes,days])=>days+' sessions × '+minutes+' min').join(' · ')}</small>:null}{v.session_policy===BANK_SESSION_POLICY&&v.common_missing_intervals?.length?<small className="mi-caption">Common missing intervals (IST): {v.common_missing_intervals.map(x=>x.from+'–'+x.through+' · '+x.sessions+' sessions').join('; ')}</small>:null}</div>)}</div></details>}</>
 }
