@@ -115,6 +115,20 @@ Next diagnostic scripts/audit_small_capacity_cohort.py checks formation coverage
 .venv/bin/python -m scripts.audit_small_capacity_cohort --reference results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json
 ```
 
+### Issue #93: bounded spread-account replay
+
+The locally tested subsecond and multi-feed research branches are consolidated here. Existing recorder capture is opt-in with QUANTLAB_SUBSECOND_RESEARCH_SECONDS=600, uses existing subscribed sockets, bounded memory/disk and original paired receipt evidence; no new live orders or extra subscriptions. Run the five-versus-twenty-level diagnostic only with all other Dhan consumers stopped and an explicit --exclusive flag. Prior 600-second operator test is documented above; five-level arrival advantages are observational and not exchange-event matching.
+
+New script scripts/research_spread_accounts.py adds independently funded INR 100,000 one-position daily proxy accounts, fixed 1/3-lot sizing, 250/1000/2000/5000 ms local receive delays, one 600–900 second completed capture per distinct IST date, receipt/hash/manifest accounting, displayed-size screening and estimated Dhan fee model. It compares a marketable ask-to-bid fixed-hold control, passive opposite-quote touch, and a stricter proxy requiring two distinct packets through the limit. Unknown entry/exit blocks an account, no unresolved price is imputed. Complete daily proxy totals are reported separately from incomplete-day resolved subtotals; five-second bid markouts are descriptive. The marketable control and passive target arms have different realized holding periods; none is observed execution, queue position, calibrated fill probability, or actual broker P&L. Fee model remains a repository estimate requiring current tariff verification before acceptance. Fifteen distinct bounded dates are a minimum count, not full-session or regime certification. No parameter tuning, hedge, partial-fill or cancellation calibration, independently validated queue model, or live deployment yet.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_research_spread_accounts.py" -v
+.venv/bin/python -m scripts.research_spread_accounts --capture data/dhan/subsecond_research/capture_1eda5a53bbea4a11
+# Without --capture: inspect existing completed captures, one per IST date.
+```
+
+New offline tests committed, execution pending. Issue #93 remains open until the remaining evidence and acceptance requirements are addressed.
+
 ### Promotion gates
 
 Freeze parameters before new data, audit point-in-time universe and corporate actions, compare simple cash/no-trade and momentum controls on matched dates, record data gaps and unresolved outcomes, verify tariffs and executable liquidity, and evaluate non-overlapping accounts under realistic delays/slippage. Expand to sector-specific and option lanes only with source-specific evidence. Require independent prospective paper testing before any live deployment discussion. Report negative results and abstentions; do not optimize thresholds repeatedly on a reused evaluation period.
