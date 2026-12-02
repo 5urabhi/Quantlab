@@ -284,3 +284,52 @@ class RenewalTests(TestCase):
              patch.object(session,"_rotate") as rotate:
             self.assertEqual(session.maintain(force=True)["state"],"waiting_for_quiet_window")
             rotate.assert_not_called()
+
+
+    def test_live_token_alias_is_saved_and_verified(self):
+        old="VALID_OLD_DHAN_WEB_TOKEN_123456789"
+        new="VALID_NEW_DHAN_WEB_TOKEN_123456789"
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            target=root/".env"
+            target.write_text("DHAN_ACCESS_TOKEN="+old+"\n")
+            target.chmod(0o600)
+            with patch.object(session.service,"ROOT",root), \
+                 patch.object(session.auto_option_depth,"_config",return_value={"allow_token_renewal":True}), \
+                 patch.dict(os.environ,{"DHAN_ACCESS_TOKEN":old}), \
+                 patch.object(session.dhan_auth,"check_profile",side_effect=[
+                     {"ok":True,"token_valid":True,"seconds_remaining":14300},
+                     {"ok":True,"token_valid":True,"seconds_remaining":86000}]) as check, \
+                 patch.object(session.dhan_option_chain,"_client_id",return_value="1000001234"):
+                value=session.maintain(opener=lambda *a,**kw:MockResponse({
+                    "token":new,"createTime":"2026-12-02T06:57:40",
+                    "expiryTime":"2026-12-03T06:57:40"}))
+                self.assertEqual(value["state"],"renewed")
+                self.assertEqual(dotenv_values(target)["DHAN_ACCESS_TOKEN"],new)
+                self.assertEqual(os.environ["DHAN_ACCESS_TOKEN"],new)
+                self.assertEqual(check.call_args.kwargs["token_override"],new)
+                self.assertEqual(check.call_count,2)
+                history=(root/".local-state"/"dhan-renewal-history.jsonl").read_text()
+                self.assertIn("top_token",history)
+                self.assertIn("replacement_saved",history)
+                self.assertNotIn(old,history)
+                self.assertNotIn(new,history)
+                self.assertNotIn(new,str(value))
+
+    def test_known_aliases_agree_or_fail_closed(self):
+        old="VALID_OLD_DHAN_WEB_TOKEN_123456789"
+        new="VALID_NEW_DHAN_WEB_TOKEN_123456789"
+        other="OTHER_DHAN_WEB_TOKEN_123456789"
+        for payload,expected in [
+            ({"token":new},(new,"top_token")),
+            ({"data":{"token":new}},(new,"nested_token")),
+            ({"accessToken":new,"token":new},(new,"top_accessToken")),
+            ({"accessToken":new,"data":{"token":new}},(new,"top_accessToken")),
+            ({"accessToken":new,"token":other},(None,"conflicting_token_fields")),
+            ({"token":new,"data":{"accessToken":other}},(None,"conflicting_token_fields")),
+            ({"token":old},(None,"top_token")),
+            ({"token":"short"},(None,"top_token")),
+            ({"message":new},(None,"missing_accessToken")),
+        ]:
+            with self.subTest(payload_shape=list(payload)):
+                self.assertEqual(session._replacement_token(payload,old),expected)
