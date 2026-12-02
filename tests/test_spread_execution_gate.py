@@ -75,6 +75,27 @@ def legs():
 
 
 class SpreadExecutionGateTests(TestCase):
+    def setUp(self):
+        # All receipt and contract fixtures refer to this historical IST
+        # session. Freeze only the gate's wall clock; never weaken expiry.
+        clock = patch.object(gate, "datetime", wraps=datetime)
+        fake = clock.start()
+        self.addCleanup(clock.stop)
+        fake.now.return_value = datetime(2026, 11, 23, 8, 2, tzinfo=timezone.utc)
+
+    def test_expired_contract_is_never_qualified(self):
+        result = gate.capture_feasibility(
+            capture_row(expiry="2026-11-22"), capital_inr=50000,
+            receipt=recent_receipt(), trade=recent_trade())
+        self.assertIn("EXPIRED_CONTRACT", result["reasons"])
+        self.assertFalse(result["paper_research_qualified"])
+        self.assertFalse(result["live_order_approved"])
+        same_day = gate.capture_feasibility(
+            capture_row(expiry="2026-11-23"), capital_inr=50000,
+            receipt=recent_receipt(), trade=recent_trade())
+        self.assertNotIn("EXPIRED_CONTRACT", same_day["reasons"])
+        self.assertEqual(same_day["trade_action"], "NO_TRADE")
+
     def test_smaller_feasible_lot_beats_larger_blocked_lot(self):
         one = dict(lots=1, within_budget=True, marketable_full_depth=True,
                    top_of_book_both_sides_sufficient=True,
