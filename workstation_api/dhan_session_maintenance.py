@@ -88,19 +88,26 @@ def _outcome(state,message,*,http_status=None,provider_code=None,**details):
 
 
 def _replacement_token(payload,old):
-    """Accept documented accessToken and the same field under data.
+    """Accept explicit known renewal fields, never arbitrary response strings.
 
-    Do not guess a token from arbitrary strings or unrelated response keys.
+    The documented accessToken and observed live-gateway token aliases may
+    appear at the top level or in the existing data envelope. All supplied
+    non-null aliases must agree; do not guess when a response is ambiguous.
     """
     if not isinstance(payload,dict):
         return None,"non_object"
     data=payload.get("data")
-    top=payload.get("accessToken")
-    nested=data.get("accessToken") if isinstance(data,dict) else None
-    if top is not None and nested is not None and top!=nested:
-        return None,"conflicting_accessToken"
-    candidate=top if top is not None else nested
-    shape="top_accessToken" if top is not None else "nested_accessToken" if nested is not None else "missing_accessToken"
+    fields=[("top_accessToken",payload.get("accessToken")),
+            ("top_token",payload.get("token"))]
+    if isinstance(data,dict):
+        fields.extend([("nested_accessToken",data.get("accessToken")),
+                       ("nested_token",data.get("token"))])
+    supplied=[(shape,value) for shape,value in fields if value is not None]
+    if not supplied:
+        return None,"missing_accessToken"
+    shape,candidate=supplied[0]
+    if any(not isinstance(value,str) or value!=candidate for _,value in supplied):
+        return None,"conflicting_token_fields"
     if not _valid_token(candidate) or candidate==old:
         return None,shape
     return candidate,shape
