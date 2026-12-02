@@ -148,7 +148,9 @@ def weight_block(bank,ids,active,weights,index_moves):
     return out,np.isfinite(out[:,len(ids)*len(WEIGHT_LAGS)+2])
 
 
-def assemble(index,stocks,membership,weights,estimated,peers,global_archive,splits,progress):
+def assemble(index,stocks,membership,weights,estimated,peers,global_archive,splits,progress,*,horizons=(HORIZON,),stride=STRIDE):
+    if not horizons or type(stride) is not int or stride<1:
+        raise ValueError("Invalid feature decision grid")
     dates=sorted(index);training=set(splits[0])
     # Freeze the bank schema at the earliest model-fit boundary. Later
     # additions remain unknown context rather than lookahead-selected IDs.
@@ -164,13 +166,13 @@ def assemble(index,stocks,membership,weights,estimated,peers,global_archive,spli
         x for lag in WEIGHT_LAGS for x in (f"weighted_{lag}m",f"weighted_minus_index_{lag}m")]
     names.update(D_verified=wn,D_estimated=wn,F=list(global_archive.names)+list(global_archive.overnight_names))
     buffers={g:[] for g in GROUPS};supports={g:[] for g in GROUPS}
-    days=[];minutes=[];labels=[];returns=[];observed=[]
+    days=[];minutes=[];labels=[];returns=[];observed=[];targets=[];scheduled_rows=[];masks=[];classes_rows=[]
     history=[];last=None
     for i,day in enumerate(dates):
         if i%100==0 or i+1==len(dates):progress(f"FEATURE GROUPS {i+1}/{len(dates)} {day}")
         a=index[day]
-        ms,y,classes,mask,scheduled=d.labels_for_session(a,all_minutes=True,horizons=(HORIZON,))
-        keep=(ms>=RAW_LOOKBACK-1)&((ms+1)%STRIDE==0)&scheduled[:,0]
+        ms,y,classes,mask,scheduled=d.labels_for_session(a,all_minutes=True,horizons=horizons)
+        keep=(ms>=RAW_LOOKBACK-1)&((ms+1)%stride==0)&scheduled.any(axis=1)
         ms=ms[keep];raw,ok=raw_features(a,ms)
         ms=ms[ok];raw=raw[ok]
         if len(ms):
@@ -197,12 +199,15 @@ def assemble(index,stocks,membership,weights,estimated,peers,global_archive,spli
             days.extend([day]*len(ms));minutes.extend(ms.tolist())
             labels.extend(classes[keep,0][ok].tolist())
             returns.extend(y[keep,0,0][ok].tolist());observed.extend(mask[keep,0][ok].tolist())
+            targets.append(y[keep][ok]);scheduled_rows.append(scheduled[keep][ok]);masks.append(mask[keep][ok]);classes_rows.append(classes[keep][ok])
         history.append(d.daily_close(a,N))
         if d.prefix(a,N)==N:
             last=(day,(float(a[0,0]),float(a[:,1].max()),float(a[:,2].min()),float(a[-1,3])))
     if not days:raise ValueError("No common scheduled decision rows")
     return {"days":np.asarray(days),"minutes":np.asarray(minutes),"y":np.asarray(labels),
             "return_bps":np.asarray(returns),"observed":np.asarray(observed,bool),
+            "horizons":tuple(horizons),"targets":np.concatenate(targets),"scheduled_by_horizon":np.concatenate(scheduled_rows),
+            "observed_by_horizon":np.concatenate(masks),"classes_by_horizon":np.concatenate(classes_rows),
             "blocks":{g:np.concatenate(v) for g,v in buffers.items()},
             "support":{g:np.concatenate(v) for g,v in supports.items()},"names":names,
             "bank_identities_frozen_before_first_fold":ids}
