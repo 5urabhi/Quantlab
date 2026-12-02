@@ -47,7 +47,7 @@ POLICY_VERSION = "spread_feasibility_source_gate_v1"
 
 def recent_depth_receipts(*, day: str | None,
                           now: datetime | None = None,
-                          window_seconds: int = 120) -> dict[str, dict]:
+                          window_seconds: int = 120, identities=None) -> dict[str, dict]:
     """A single bounded GROUP BY query; does not interrupt Dhan recording.
 
     Counts distinct saved local-receive packets, *not* exchange trade prints.
@@ -62,6 +62,9 @@ def recent_depth_receipts(*, day: str | None,
     chosen, _, _ = spreads._day_bounds(day)
     if chosen != now.astimezone(spreads.IST).date().isoformat():
         return {}
+    if identities is not None and not identities:return {}
+    filter_sql = ' AND identity IN ('+','.join('?' for _ in identities)+')' if identities is not None else ''
+    params=tuple(identities or ())
     start = (now - timedelta(seconds=window_seconds)).isoformat()
     stop = now.isoformat()
     live_market._init_db()
@@ -71,9 +74,9 @@ def recent_depth_receipts(*, day: str | None,
                       COUNT(DISTINCT packet_pair_sha256) AS distinct_packets,
                       MIN(received_utc), MAX(received_utc)
                FROM live_depth_books
-               WHERE received_utc >= ? AND received_utc <= ?
-               GROUP BY identity""",
-            (start, stop)).fetchall()
+               WHERE received_utc >= ? AND received_utc <= ?"""+filter_sql+
+               " GROUP BY identity",
+            (start, stop,*params)).fetchall()
     observed = {}
     for identity, count, distinct, first, last in rows:
         try:
@@ -93,7 +96,7 @@ def recent_depth_receipts(*, day: str | None,
 
 def recent_trade_activity(*, day: str | None,
                           now: datetime | None = None,
-                          window_seconds: int = 120) -> dict[str, dict]:
+                          window_seconds: int = 120, identities: list[str] | None = None) -> dict[str, dict]:
     """Aggregate *other participants'* fresh Dhan exchange-trade observations.
 
     Original Dhan quote events include cumulative session volume and the
@@ -109,6 +112,9 @@ def recent_trade_activity(*, day: str | None,
     chosen, _, _ = spreads._day_bounds(day)
     if chosen != now.astimezone(spreads.IST).date().isoformat():
         return {}
+    if identities is not None and not identities:return {}
+    filter_sql = ' AND identity IN ('+','.join('?' for _ in identities)+')' if identities is not None else ''
+    params=tuple(identities or ())
     cutoff = (now - timedelta(seconds=window_seconds)).isoformat()
     live_market._init_db()
     try:
@@ -125,7 +131,7 @@ def recent_trade_activity(*, day: str | None,
                        AND received_utc <= ?
                        AND exchange_trade_utc >= ?
                        AND exchange_trade_utc <= ?
-                       AND volume IS NOT NULL AND volume >= 0
+                       AND volume IS NOT NULL AND volume >= 0"""+filter_sql+"""
                    )
                    SELECT identity, COUNT(DISTINCT exchange_trade_utc), COUNT(*),
                           CASE WHEN MAX(CASE WHEN volume < previous_volume
@@ -133,7 +139,7 @@ def recent_trade_activity(*, day: str | None,
                                THEN 0 ELSE MAX(volume) - MIN(volume) END,
                           MAX(received_utc)
                    FROM observed GROUP BY identity""",
-                (cutoff, now.isoformat(), cutoff, now.isoformat())).fetchall()
+                (cutoff, now.isoformat(), cutoff, now.isoformat(),*params)).fetchall()
     except sqlite3.OperationalError:
         # The optional full options Quote/OI feed may never have been armed.
         return {}

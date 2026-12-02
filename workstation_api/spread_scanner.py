@@ -7,7 +7,7 @@ subscriptions.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from hmac import compare_digest
 from math import isfinite
@@ -40,6 +40,47 @@ def _last_books_on_date(day: str | None):
                ORDER BY b.identity LIMIT ?""",
             (start, stop, MAX_SOURCE_IDENTITIES + 1)).fetchall()
     return chosen, values[:MAX_SOURCE_IDENTITIES], len(values) > MAX_SOURCE_IDENTITIES
+
+
+def _recent_saved_books(day, now):
+    """Only current process's freshly COMMITTED recorder IDs, with original SQL evidence.
+
+    Never scan the entire historical table each second or request the broker.
+    STATE is an index of candidate IDs, not the price/fill evidence.
+    """
+    from . import auto_option_depth as recorder
+    chosen, start, stop = spreads._day_bounds(day)
+    if chosen != now.astimezone(spreads.IST).date().isoformat():
+        return chosen, [], False
+    limit=gate.CAPTURE_POLICY["max_age_seconds"]
+    with recorder.LOCK:
+        latest=[(identity,row.get("received_utc")) for identity,row in
+                recorder.STATE.get("latest",{}).items()]
+    candidates=[]
+    for identity,stamp in latest:
+        try:
+            age=(now-datetime.fromisoformat(stamp)).total_seconds()
+            if 0<=age<=limit and spreads.ID.fullmatch(identity):
+                candidates.append((age,identity))
+        except (ValueError,TypeError):
+            continue
+    candidates.sort()
+    capped=len(candidates)>200
+    identities=[identity for _,identity in candidates[:200]]
+    if not identities:
+        return chosen, [], capped
+    lower=max(datetime.fromisoformat(start),now-timedelta(seconds=limit)).isoformat(timespec="microseconds")
+    upper=now.isoformat(timespec="microseconds")
+    rows=[]
+    # Existing (identity, received_utc) index: bounded range seek for each
+    # fresh ID rather than GROUP BY across the whole historical day.
+    with live_market._database() as db:
+        for identity in identities:
+            row=db.execute("""SELECT identity,received_utc,book_json,packet_pair_sha256
+                FROM live_depth_books WHERE identity=? AND received_utc>=? AND received_utc<=?
+                ORDER BY received_utc DESC LIMIT 1""",(identity,lower,upper)).fetchone()
+            if row is not None:rows.append(row)
+    return chosen, rows, capped
 
 
 def _original_book(identity: str, received: str, raw: str, digest: str):
@@ -188,7 +229,7 @@ def _select_gated_lot(trace, fallback, *, base_row, capital_inr, receipt, trade)
 def scan(*, day: str | None = None, broker_profile: str = "zerodha",
          capital_inr: float = 50000.0, max_lots: int = 10,
          executed_orders_per_side: int = 1, adverse_move_bps: float = 25.0,
-         exit_slippage_bps: float = 10.0):
+         exit_slippage_bps: float = 10.0, recent_only: bool = False):
     """Rank ALL saved depth-bearing identities, not just nearest 200 slots.
 
     The archive can include prior 20-level rotation identities. Dhan's
@@ -215,14 +256,23 @@ def scan(*, day: str | None = None, broker_profile: str = "zerodha",
             not isfinite(exit_slippage_bps) or
             not 0 <= exit_slippage_bps <= 1000):
         raise ValueError("Exit slippage must be 0–1000 bps")
-    selected_day, source_rows, scan_limited = _last_books_on_date(day)
-    activity = gate.recent_depth_receipts(
-        day=selected_day, window_seconds=gate.CAPTURE_POLICY[
-            "receipt_window_seconds"])
-    trades = gate.recent_trade_activity(
-        day=selected_day, window_seconds=gate.CAPTURE_POLICY[
-            "receipt_window_seconds"])
     now = datetime.now(timezone.utc)
+    if recent_only:
+        selected_day, source_rows, scan_limited = _recent_saved_books(day,now)
+        ids=[row[0] for row in source_rows]
+        scope={"now":now,"identities":ids}
+    else:
+        selected_day, source_rows, scan_limited = _last_books_on_date(day)
+        scope={}
+    activity = gate.recent_depth_receipts(
+        day=selected_day, window_seconds=gate.CAPTURE_POLICY["receipt_window_seconds"],**scope)
+    trades = gate.recent_trade_activity(
+        day=selected_day, window_seconds=gate.CAPTURE_POLICY["receipt_window_seconds"],**scope)
+    # Score freshness at the end of receipt reads, not at a stale request clock.
+    now = datetime.now(timezone.utc)
+    if recent_only:
+        source_rows=[row for row in source_rows
+                     if 0<=(now-datetime.fromisoformat(row[1])).total_seconds()<=gate.CAPTURE_POLICY["max_age_seconds"]]
     outcomes = []
     rejected_original = 0
     counters = {
@@ -371,6 +421,7 @@ def scan(*, day: str | None = None, broker_profile: str = "zerodha",
         decision["rejection_reason_counts"]["INVALID_OR_UNVERIFIED_SOURCE_BOOK"] = rejected_original
     return {
         "day_ist": selected_day, "broker_profile": broker_profile,
+        "scan_scope": "fresh_committed_recorder_books" if recent_only else "all_saved_date_books",
         "broker_profile_name": spreads.BROKER_PROFILES[broker_profile]["name"],
         "brokerage_per_executed_order_inr": spreads.BROKER_PROFILES[
             broker_profile]["brokerage"],
