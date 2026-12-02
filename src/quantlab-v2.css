@@ -252,3 +252,13 @@
 
 .ql-strategy-registry,.ql-journal-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;max-width:100%;border:1px solid var(--ql-border,#343438);background:var(--ql-panel,#151518);border-radius:10px;padding:16px;margin:12px 0}.ql-strategy-registry h3,.ql-journal-charts h3{margin:0;color:var(--ql-text,#f1f1f3)}.ql-strategy-search{display:grid;gap:6px;color:var(--ql-muted,#a5a5ad);font-size:12px;min-width:0}.ql-strategy-search input{width:100%;box-sizing:border-box;min-width:0;background:var(--ql-bg,#0b0b0d);border:1px solid var(--ql-border,#343438);color:var(--ql-text,#f1f1f3);padding:9px;border-radius:6px}.ql-journal-charts .tc-ledger-summary,.ql-strategy-registry .tc-ledger-summary{flex-wrap:wrap}
 @media(max-width:700px){.ql-strategy-registry,.ql-journal-charts{padding:10px}.ql-strategy-registry .ws-actions{flex-wrap:wrap}.ql-strategy-registry .v2-section-head{min-width:0;flex-wrap:wrap}}
+
+/* Dhan renewal belongs on the main Connections page, not only the editor. */
+.ql-dhan-renewal{display:grid;gap:9px;padding:16px;margin:12px 0 16px;border:1px solid var(--ql-border,#46545c);border-radius:10px;background:var(--ql-panel,#151c22);color:var(--ql-text,#e0e8ee)}
+.ql-dhan-renewal>strong{display:flex;align-items:center;gap:8px;font-size:15px}
+.ql-dhan-renewal>strong svg{color:#f5c542}
+.ql-dhan-renewal p,.ql-dhan-renewal small{margin:0;line-height:1.55}
+.ql-dhan-renewal p{font-size:13px}
+.ql-dhan-renewal small{font-size:12px;opacity:.8}
+.ql-dhan-renewal button{justify-self:start}
+.ql-dhan-renewal [role=alert]{color:#ffad9f}

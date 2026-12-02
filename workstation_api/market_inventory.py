@@ -20,6 +20,7 @@ import threading
 import time
 
 from . import shared_market_data, service, cockpit_sources
+from .india_market_clock import india_day_bounds_utc
 
 # (id, label, unit, timestamp basis, storage, provenance)
 SOURCES = {
@@ -514,9 +515,14 @@ def daily_activity(source, start, end):
         raise ValueError("Choose an inclusive window of 1 to 90 calendar days")
     table, identity, stamp, condition, _ = SQL[source]
     label, unit, basis, _, _ = SOURCES[source]
-    report = {"source":source,"label":label,"unit":unit,"time_basis":basis,
+    utc_stamp = stamp.endswith("_utc")
+    # Canonical UTC columns use normalized ISO timestamps. Filter using UTC
+    # boundaries so indexed reads remain bounded, and group by Indian day.
+    bounds = india_day_bounds_utc(first,last+timedelta(days=1)) if utc_stamp else (start,(last+timedelta(days=1)).isoformat())
+    day_expr = "date(substr("+stamp+",1,19),\'+330 minutes\')" if utc_stamp else "substr("+stamp+",1,10)"
+    report = {"source":source,"label":label,"unit":unit,"time_basis":basis+(" · IST calendar grouping" if utc_stamp else ""),
               "start":start,"end":end,"checked_utc":_now(),"rows":[],
-              "note":"Stored date prefixes; counts are distinct records of the selected type. Zero is not a confirmed missing trading session."}
+              "note":"UTC instants grouped by Indian calendar day; source-native date-only fields preserved. Zero is not a confirmed missing trading session."}
     path = shared_market_data.database_path()
     if not _safe_file(path):
         return {**report,"state":"not_recorded","detail":"Canonical store is unavailable."}
@@ -531,9 +537,8 @@ def daily_activity(source, start, end):
                 where.append(condition.removeprefix("WHERE "))
             deadline = time.monotonic()+2.0
             db.set_progress_handler(lambda:int(time.monotonic()>deadline),5000)
-            result = db.execute("SELECT substr("+stamp+",1,10),COUNT(*),COUNT(DISTINCT "+identity+") FROM "+
-                 table+" WHERE "+" AND ".join(where)+" GROUP BY 1 ORDER BY 1",
-                 (start,(last+timedelta(days=1)).isoformat())).fetchall()
+            result = db.execute("SELECT "+day_expr+",COUNT(*),COUNT(DISTINCT "+identity+") FROM "+
+                 table+" WHERE "+" AND ".join(where)+" GROUP BY 1 ORDER BY 1",bounds).fetchall()
             counts = {}
             for day, count, instruments in result:
                 if not isinstance(day,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}",day) or not first<=date.fromisoformat(day)<=last:

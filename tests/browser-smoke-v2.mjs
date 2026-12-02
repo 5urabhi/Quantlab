@@ -59,7 +59,12 @@ async function shot(name){
 }
 try{
  await step('nine-workspace default and usable global header',async()=>{
+   const readyUrl=new URL('/api/ready',base).href
+   await page.route(readyUrl,route=>route.fulfill({json:{ok:false,mode:'local',broker_orders_enabled:false}}))
    await page.goto(base,{waitUntil:'domcontentloaded'})
+   await page.getByRole('heading',{name:'Starting local engine'}).waitFor()
+   assert.equal(await page.locator('.ws-sidebar .ws-nav-item').count(),0)
+   await page.unroute(readyUrl)
    await page.locator('.ws-v2 .ws-nav-item').first().waitFor({timeout:35000})
    assert.equal(await page.locator('.ws-sidebar .ws-nav-item').count(),9)
    assert.deepEqual(await page.locator('.ws-sidebar .ws-nav-item').allTextContents(),
@@ -451,6 +456,12 @@ try{
    const scanner=page.getByRole('region',{
      name:'Automatic spread profit and loss scanner'})
    await scanner.getByText('Spread P&L Opportunity Scanner').waitFor()
+   // Synthetic archive fixtures have no active recorder state. Exercise the
+   // fresh-only control, then the full saved-date ledger.
+   if(await scanner.getByLabel('Scanner mode').isEnabled()){
+     assert.equal(await scanner.getByLabel('Scanner mode').inputValue(),'fast')
+     await scanner.getByLabel('Scanner mode').selectOption('archive')
+   }
    await scanner.getByText('Risk-screened fresh research').waitFor()
    await scanner.getByText('NO TRADE',{exact:true}).first().waitFor()
    await scanner.getByText('To zero:').first().waitFor()
@@ -867,6 +878,38 @@ try{
    await top('Settings')
    await page.getByRole('heading',{name:'Your connections',exact:true}).waitFor()
    await page.getByRole('region',{name:'Connections overview'}).waitFor()
+   // Verify the actual local status endpoint without contacting Dhan.
+   const renewalReply=await page.request.get(new URL('/api/dhan/session-renewal',base).href)
+   assert.ok(renewalReply.ok(),'Dhan renewal status must be served by the local API')
+   assert.equal(typeof (await renewalReply.json()).enabled,'boolean')
+   // Exercise one-time consent and reversal in the visible landing card
+   // using a mocked provider-independent response; never rotate real credentials.
+   let renewalEnabled=false
+   const renewalPosts=[]
+   const renewalPath='**/api/dhan/session-renewal'
+   await page.route(renewalPath,async route=>{
+     if(route.request().method()==='POST'){
+       const body=route.request().postDataJSON()
+       renewalPosts.push(body)
+       renewalEnabled=body.enabled
+     }
+     await route.fulfill({json:{enabled:renewalEnabled,worker_running:true,
+       state:renewalEnabled?'valid':'not_authorized',
+       message:renewalEnabled?'Token valid.':'Automatic Dhan-Web renewal is disabled.',
+       next_check_utc:'2026-11-30T04:00:00+00:00'}})
+   })
+   // Reload the landing route so the initial status fetch is controlled.
+   await page.reload({waitUntil:'domcontentloaded'})
+   await top('Settings')
+   const renewal=page.getByRole('region',{name:'Connections overview'}).getByRole('region',{name:'Automatic Dhan token renewal'})
+   const enable=renewal.getByRole('button',{name:'Enable automatic renewal',exact:true})
+   await enable.waitFor()
+   page.once('dialog',dialog=>dialog.accept())
+   await enable.click()
+   await renewal.getByRole('button',{name:'Disable automatic renewal',exact:true}).click()
+   await enable.waitFor()
+   assert.deepEqual(renewalPosts,[{enabled:true,confirm_renewal:true},{enabled:false,confirm_renewal:false}])
+   await page.unroute(renewalPath)
    await shot('08-connections')
    await page.getByRole('button',{name:/Manage Dhan connection/}).click()
    await page.getByRole('region',{name:'Dhan data API connection'}).waitFor()

@@ -91,7 +91,7 @@ if [ "\${1:-}" = "--version" ]; then echo v22.23.5; else exec "${process.execPat
 })
 
 
-test('workstation launcher waits for heavy saved-market FastAPI startup without 10s false failure',()=>{
+test('workstation opens Vite before API readiness and supervises both workers',()=>{
   const launcher=readFileSync(join(root,'scripts/run_workstation.sh'),'utf8')
   const syntax=spawnSync('bash',['-n',join(root,'scripts/run_workstation.sh')],{encoding:'utf8'})
   assert.equal(syntax.status,0,syntax.stderr)
@@ -101,7 +101,12 @@ test('workstation launcher waits for heavy saved-market FastAPI startup without 
   assert.match(launcher,/curl --fail --silent --max-time 3/)
   assert.match(launcher,/kill -0 "\$API_PID"/)
   assert.doesNotMatch(launcher,/seq 1 40/)
-  assert.match(launcher,/Python API healthy; starting browser UI/)
+  assert.match(launcher,/Python API healthy; browser connects automatically/)
+  assert.match(launcher,/bash scripts\/start.sh prepare/)
+  assert.ok(launcher.indexOf("UI_PID=$!")<launcher.indexOf("API_PID=$!"))
+  assert.ok(launcher.indexOf("UI_PID=$!")<launcher.indexOf("API_READY_DEADLINE="))
+  assert.match(launcher,/wait -n "\$UI_PID" "\$API_PID"/)
+  assert.match(readFileSync(join(root,"src/main.tsx"),"utf8"),/fetch\(\x27\/api\/ready\x27/)
 })
 
 
@@ -141,4 +146,26 @@ test('every supported launcher alias opens only the current React/FastAPI workst
     assert.doesNotMatch(readFileSync(join(root,'requirements.txt'),'utf8'),/^streamlit\b/im)
     assert.doesNotMatch(readFileSync(join(root,'scripts/start.sh'),'utf8'),/8501|streamlit/i)
   }finally{rmSync(temp,{recursive:true,force:true})}
+})
+
+
+test('Indian market dates ignore the browser host timezone, including midnight and leap days',()=>{
+  const script=`
+    import assert from 'node:assert/strict';
+    import {indiaDate,indiaYearsAgo,shiftIndiaDay,indiaStoredDay,indiaStamp} from './src/indiaMarketClock.ts';
+    const before=Date.parse('2026-11-29T18:29:59Z');
+    const after=Date.parse('2026-11-29T18:30:00Z');
+    assert.equal(indiaDate(before),'2026-11-29');
+    assert.equal(indiaDate(after),'2026-11-30');
+    assert.equal(indiaStoredDay('2026-11-29T18:30:00+00:00'),'2026-11-30');
+    assert.equal(indiaStoredDay('2026-11-29'),'2026-11-29');
+    assert.equal(indiaStoredDay('2026-11-29T23:30:00'),'2026-11-29');
+    assert.equal(shiftIndiaDay(indiaDate(after),-1),'2026-11-29');
+    assert.equal(indiaYearsAgo(1,Date.parse('2024-02-29T07:00:00Z')),'2023-02-28');
+    assert.match(indiaStamp('2026-11-29T18:30:00Z'),/IST$/);
+  `;
+  for(const tz of ['America/Los_Angeles','UTC','Asia/Kolkata']){
+    const result=spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',script],{cwd:root,env:{...process.env,TZ:tz},encoding:'utf8'});
+    assert.equal(result.status,0,tz+': '+result.stderr);
+  }
 })

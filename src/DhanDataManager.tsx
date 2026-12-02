@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import PITIndexPanel, {type MembershipPlan, type PITMode} from './PITIndexPanel'
 import './dhan-workspace.css'
+import {indiaDate,indiaYearsAgo} from './indiaMarketClock'
 
 type SelectionMode = 'selected' | 'all_nse' | 'all_bse' | 'watchlist' | PITMode
 type CatalogItem = {
@@ -38,14 +39,8 @@ type DhanCredentialCheck = {ok:boolean;token_present:boolean;token_valid:boolean
 
 const fmt=(n:number)=>n.toLocaleString()
 const statusText=(s:string)=>s.replaceAll('_',' ')
-const today=()=>dateValue(new Date())
-function dateValue(d:Date){
-  return new Date(d.getTime()-d.getTimezoneOffset()*60_000).toISOString().slice(0,10)
-}
-function yearAgo(){
-  const d=new Date();d.setFullYear(d.getFullYear()-1)
-  return dateValue(d)
-}
+const today=()=>indiaDate()
+const yearAgo=()=>indiaYearsAgo(1)
 async function api<T>(path:string,options?:RequestInit):Promise<T>{
   let response:Response
   try{response=await fetch('/api'+path,options)}

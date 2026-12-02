@@ -145,6 +145,27 @@ class MarketInventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             inv.daily_activity('option_quote','2026-01-01','2026-11-25')
 
+    def test_daily_activity_indian_midnight_boundaries(self):
+        path=inv.shared_market_data.database_path()
+        path.parent.mkdir(parents=True)
+        with sqlite3.connect(path) as db:
+            db.executescript("""
+            CREATE TABLE dhan_option_live_events(identity TEXT,received_utc TEXT,kind TEXT);
+            INSERT INTO dhan_option_live_events VALUES
+            ('NSE_FNO:1','2026-11-29T18:29:59.999999+00:00','quote'),
+            ('NSE_FNO:1','2026-11-29T18:30:00+00:00','quote'),
+            ('NSE_FNO:2','2026-11-30T18:29:59.999999+00:00','quote'),
+            ('NSE_FNO:3','2026-11-30T18:30:00+00:00','quote');
+            CREATE TABLE daily_closes(identity TEXT,session_date TEXT);
+            INSERT INTO daily_closes VALUES('NSE_EQ:1','2026-11-30');
+            """)
+        result=inv.daily_activity('option_quote','2026-11-30','2026-11-30')
+        self.assertEqual(result['state'],'stored')
+        self.assertIn('IST calendar grouping',result['time_basis'])
+        self.assertEqual(result['rows'],[{'date':'2026-11-30','count':2,'instruments':2}])
+        self.assertEqual(inv.daily_activity('option_quote','2026-11-29','2026-11-29')['rows'][0]['count'],1)
+        self.assertEqual(inv.daily_activity('daily_closes','2026-11-30','2026-11-30')['rows'][0]['count'],1)
+
     def test_daily_activity_missing_store_remains_missing(self):
         result=inv.daily_activity('daily_closes','2026-11-01','2026-11-25')
         self.assertEqual(result['state'],'not_recorded')
