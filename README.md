@@ -129,6 +129,18 @@ New script scripts/research_spread_accounts.py adds independently funded INR 100
 
 New offline tests committed, execution pending. Issue #93 remains open until the remaining evidence and acceptance requirements are addressed.
 
+### Issue #84: local acceptance evidence
+
+Use one fresh saved-source verification run and reconcile its original JSON/CSV artifacts with scripts/audit_issue84.py. The checklist reads the actual Heston selected ticker, observed returns, minimum (historically 252) and preferred +20% target (historically 303) even if Heston passed minimum; validates model status counts and original recent depth receipt reason counts, separates consistent partial books from invalid books, and reports exact unresolved gates. It does not certify live depth, history completeness outside the sample, option P&L or trained policy. Six synthetic regression tests added; execution pending. No source repair, broker request or order submission by the checklist.
+
+```bash
+OUT="results/issue84_verification_$(date -u +%Y%m%dT%H%M%SZ)"
+bash run.sh verify-saved --dataset dhan_shared --output-dir "$OUT"
+.venv/bin/python -m scripts.audit_issue84 --report-dir "$OUT"
+```
+
+Issue remains open until local artifacts, live receipt evidence and research acceptance are verified; do not revive forecast-dependent options learning before the underlying model qualifies.
+
 ### Promotion gates
 
 Freeze parameters before new data, audit point-in-time universe and corporate actions, compare simple cash/no-trade and momentum controls on matched dates, record data gaps and unresolved outcomes, verify tariffs and executable liquidity, and evaluate non-overlapping accounts under realistic delays/slippage. Expand to sector-specific and option lanes only with source-specific evidence. Require independent prospective paper testing before any live deployment discussion. Report negative results and abstentions; do not optimize thresholds repeatedly on a reused evaluation period.
