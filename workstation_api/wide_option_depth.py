@@ -557,7 +557,7 @@ def subscription(group: list[dict]) -> dict:
 def _read_socket(index: int, group: list[dict], url: str,
                  stop: Event, abort: Event, inbox: Queue,
                  connected: set[int], connected_lock: RLock,
-                 sample_seconds: int) -> None:
+                 sample_seconds: int, research=None, research_epoch=None) -> None:
     """Read one WebSocket, pair original book halves, enqueue sampled pairs.
 
     DB writes are performed exclusively by the coordinator to prevent four
@@ -581,6 +581,7 @@ def _read_socket(index: int, group: list[dict], url: str,
             while not stop.is_set() and not abort.is_set() and auto._market_open():
                 try:
                     raw = socket.recv(timeout=1)
+                    received_ns = time.perf_counter_ns()
                 except TimeoutError:
                     if _stalled_socket(time.monotonic(), last_pair):
                         raise TimeoutError("No source book pairs on Dhan socket")
@@ -617,6 +618,8 @@ def _read_socket(index: int, group: list[dict], url: str,
                 _record_original_pairs(index, books, now)
                 stamp = time.monotonic()
                 for book, candidate in books:
+                    if research is not None and research_epoch is not None:
+                        research.offer(research_epoch,book,candidate,received_ns)
                     interval = _sample_interval(candidate, sample_seconds)
                     key = candidate["identity"]
                     if stamp - last_emitted.get(key, 0) < interval:
@@ -708,6 +711,17 @@ def _select(cfg: dict, previous_ids=(), rotation_step: int = 0,
 
 
 def run(stop: Event) -> None:
+    """Preserve normal recorder behavior unless explicit research is enabled."""
+    from . import subsecond_research
+    duration=subsecond_research.duration_from_env()
+    capture=subsecond_research.Capture(duration) if duration else None
+    try:
+        _run(stop,capture)
+    finally:
+        if capture is not None:capture.close()
+
+
+def _run(stop: Event, research=None) -> None:
     """Record nearby options continuously and visit more verified depth IDs over time."""
     failures = 0
     previous: list[dict] = []
@@ -784,10 +798,11 @@ def run(stop: Event) -> None:
             inbox: Queue = Queue(maxsize=QUEUE_MAX)
             connected: set[int] = set()
             connected_lock = RLock()
+            research_epoch=research.begin_connection(selected) if research is not None else None
             workers = [
                 Thread(target=_read_socket,
                        args=(i, group, url, stop, abort, inbox, connected,
-                             connected_lock, cfg["sample_seconds"]),
+                             connected_lock, cfg["sample_seconds"], research, research_epoch),
                        daemon=True, name="quantlab-banknifty-depth-" + str(i))
                 for i, group in enumerate(groups)]
             for worker in workers:

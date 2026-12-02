@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 from index_research.dhan_data import (
     MASTER_URL, Instrument, build_monthly_close, download_candles, save_download,
 )
+from .india_market_clock import india_today
 from . import dhan_auth, dhan_benchmark, dhan_workspace, model_data_manager, model_lab, model_registry, option_quotes, model_readiness, model_input_selector, dhan_option_chain, recorded_chain_model_quotes, pit_index, service, shared_market_data, research_library, research_insights, source_anomalies, research_advanced, project_bundles, research_integrity, dhan_live_verification, research_learning, research_next, active_risk_lab, research_publication, result_evidence, research_assistant, selection_diagnostics, evidence_bundle, source_inventory, historical_readiness, frozen_study, corporate_action_import, job_recovery, source_completion, nse_source_automation, nse_mcp_workspace, data_orchestrator, data_acquisition, database_inspector, columnar_cache, compatible_sources, intraday_parquet, market_depth, research_acceptance, research_workflow, zerodha_fallback, real_data_acceptance, job_safety, operational_health, market_data_workflow, batch_secondary_recovery, market_library, trading_cockpit, cockpit_sources, manual_trade_journal, live_market, option_chain_live, expired_options_backtest, auto_option_depth, auto_option_chain, full_option_feed, liquidity_spreads, spread_scanner, option_spread_studio, trading_acceptance, strategy_lab, python_strategy_sandbox
 
 load_dotenv(service.ROOT / ".env", override=False)
@@ -304,13 +305,20 @@ class DhanDownloadRequest(BaseModel):
         from datetime import date, timedelta
         start = date.fromisoformat(self.from_date)
         end = date.fromisoformat(self.to_date)
-        if not start < end <= date.today() + timedelta(days=1):
+        if not start < end <= india_today() + timedelta(days=1):
             raise ValueError("Dates must be in chronological order and not in the future")
         if (end - start).days > 365 * 15:
             raise ValueError("Limit downloads to 15 years per job")
         if len({x.label for x in self.instruments}) != len(self.instruments):
             raise ValueError("Instrument labels must be unique")
         return self
+
+
+@app.get("/api/ready")
+def readiness():
+    # Uvicorn only serves requests after mandatory lifespan startup completes.
+    # Unlike /api/health this never scans saved datasets or research runs.
+    return {"ok": True, "mode": "local", "broker_orders_enabled": False}
 
 
 @app.get("/api/health")
@@ -1682,7 +1690,10 @@ class DhanRenewalConsent(BaseModel):
 @app.post("/api/trading-cockpit/auto-depth/renewal-consent")
 def banknifty_renewal_consent(body: DhanRenewalConsent):
     try:
-        return auto_option_depth.set_token_renewal(body.enabled, confirm_renewal=body.confirm_renewal)
+        from . import dhan_session_maintenance
+        result=auto_option_depth.set_token_renewal(body.enabled, confirm_renewal=body.confirm_renewal)
+        dhan_session_maintenance.wake()
+        return result
     except (ValueError, OSError, sqlite3.Error) as exc:
         bad(exc)
 
@@ -1762,6 +1773,7 @@ def liquidity_spreads_scan(
     executed_orders_per_side: int = 1,
     adverse_move_bps: float = 25,
     exit_slippage_bps: float = 10,
+    recent_only: bool = False,
 ):
     """Automatic read-only scan of every original saved 20-level instrument.
 
@@ -1774,7 +1786,7 @@ def liquidity_spreads_scan(
             capital_inr=capital_inr, max_lots=max_lots,
             executed_orders_per_side=executed_orders_per_side,
             adverse_move_bps=adverse_move_bps,
-            exit_slippage_bps=exit_slippage_bps)
+            exit_slippage_bps=exit_slippage_bps,recent_only=recent_only)
     except (ValueError, OSError, sqlite3.Error) as exc:
         bad(exc)
 
@@ -1804,6 +1816,8 @@ class SpreadSpeedRequest(BaseModel):
     latency_ms: int=Field(default=1000,ge=0,le=60000)
     window_seconds: int=Field(default=1,ge=1,le=30)
     step_minutes: Literal[1,5,15]=5
+    step_seconds: Literal[1,5,15,30,60,300,900] | None=None
+    study_start_ist: str | None=Field(default=None,pattern=r"^\\d{2}:\\d{2}$")
     compare_delays: bool=False
     max_skew_seconds: float=Field(default=2,ge=0,le=30,allow_inf_nan=False)
     participation_pct: float=Field(default=25,ge=1,le=100,allow_inf_nan=False)
@@ -5237,26 +5251,59 @@ class MarketMaintenanceRequest(BaseModel):
     confirm_readonly: bool=False
 
 
-def _submit_market_maintenance():
+def _submit_market_maintenance(*,catchup=False):
     # Use the existing serial write/download lane; yield to user work.
     with JOBS_LOCK:
         if any(j.get("status") in {"queued","running"} and
                _job_lane(j["kind"])=="research" for j in JOBS.values()):
             return None
     try:
+        if catchup:
+            from . import intraday_catchup
+            return _spawn("market_library_maintenance",intraday_catchup.run)
         return _spawn("market_library_maintenance",data_maintenance.run)
     except HTTPException:
         return None
 
 
+def _dhan_renewal_verified():
+    # Existing recorders observe the credential rotation at reconnect boundaries.
+    # Do not arm a disabled recorder or clear rate-limit/storage guards.
+    data_maintenance.credentials_verified()
+    auto_option_depth.resume_if_armed()
+    auto_option_chain.resume_if_armed()
+    full_option_feed.resume_if_armed()
+
+
 @app.on_event("startup")
 def start_market_library_maintenance():
-    data_maintenance.start(_submit_market_maintenance)
+    from . import dhan_session_maintenance
+    data_maintenance.start(_submit_market_maintenance,lambda:_submit_market_maintenance(catchup=True))
+    dhan_session_maintenance.start(_dhan_renewal_verified)
 
 
 @app.on_event("shutdown")
 def stop_market_library_maintenance():
+    from . import dhan_session_maintenance
+    dhan_session_maintenance.shutdown()
     data_maintenance.shutdown()
+
+
+@app.get("/api/dhan/session-renewal")
+def dhan_session_renewal_status():
+    from . import dhan_session_maintenance
+    return dhan_session_maintenance.status()
+
+
+@app.post("/api/dhan/session-renewal")
+def dhan_session_renewal_configure(body: DhanRenewalConsent):
+    from . import dhan_session_maintenance
+    try:
+        auto_option_depth.set_token_renewal(body.enabled, confirm_renewal=body.confirm_renewal)
+        dhan_session_maintenance.wake()
+        return dhan_session_maintenance.status()
+    except (ValueError,OSError,sqlite3.Error) as exc:
+        bad(exc)
 
 
 @app.get("/api/data-manager/maintenance")

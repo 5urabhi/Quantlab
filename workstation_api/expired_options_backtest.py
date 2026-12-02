@@ -1179,7 +1179,7 @@ def run_backtest(*, limit: int = 1500, expiry_flag: str = "MONTH",
         # The user already confirmed this read-only source acquisition when
         # starting the options backtest. One bounded source batch is enough
         # for the requested 500-5000 latest minute bars.
-        last = date.today() + timedelta(days=1)
+        last = _ist_today() + timedelta(days=1)
         first = last - timedelta(days=36)
         if progress:
             progress(3, "Missing BANKNIFTY index candles; downloading original Dhan IDX_I source")

@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 
+from .india_market_clock import india_today
 from . import dhan_workspace, intraday_parquet, pit_index, service, shared_market_data
 
 SAFE_SECTOR = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &/().,_+-]{0,79}$")
@@ -65,14 +66,14 @@ def _sector_available(conn: sqlite3.Connection) -> bool:
 
 def _date(value: str | None) -> str:
     if not value:
-        return date.today().isoformat()
+        return india_today().isoformat()
     if len(value)>10:
         raise ValueError("Use a valid historical as-of date")
     try:
         day = date.fromisoformat(value)
     except ValueError as exc:
         raise ValueError("Use YYYY-MM-DD for the as-of date") from exc
-    if day > date.today():
+    if day > india_today():
         raise ValueError("Future memberships and sectors cannot be assumed")
     return day.isoformat()
 

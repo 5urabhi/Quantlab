@@ -1,0 +1,4 @@
+# Optional V5 nonlinear research learners; install only in the local project venv.
+# Core scikit-learn baselines do not require these packages.
+lightgbm>=4.5,<5
+catboost>=1.2,<2

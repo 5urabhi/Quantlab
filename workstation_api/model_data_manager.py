@@ -6,6 +6,7 @@ import math
 import pandas as pd
 
 from index_research.data import read_matrix
+from .india_market_clock import india_today
 from . import (dhan_workspace, gbm_calibration, stochastic_calibration, option_market,
                model_registry, service, shared_market_data, single_series_completion,
                zerodha_fallback, model_matrix)
@@ -159,7 +160,7 @@ def inspect(model_id: str, dataset_id: str | None, params: dict | None = None) -
         reason = "The selected dataset lacks the requested number of mapped Dhan stocks."
     # Estimate a date window conservatively; the broker and NSE calendar decide
     # actual sessions. Never claim estimated sessions as observed returns.
-    end = date.today() + timedelta(days=1)
+    end = india_today() + timedelta(days=1)
     latest = observed.get("latest_date")
     if latest:
         end = max(end, date.fromisoformat(latest) + timedelta(days=1))
@@ -171,7 +172,7 @@ def inspect(model_id: str, dataset_id: str | None, params: dict | None = None) -
         # Expand backwards when the existing window is shorter than required.
         start = min(start, date.fromisoformat(oldest) - timedelta(
             days=math.ceil(missing_target * 7 / 5 * 1.25) + 15))
-    floor = date.today() - timedelta(days=365 * MAX_BACKFILL_YEARS)
+    floor = india_today() - timedelta(days=365 * MAX_BACKFILL_YEARS)
     start = max(start, floor)
     can_download = bool(mapped) and missing_target > 0 and req["assets_requested"] <= MAX_AUTO_ASSETS
     if observed.get("frequency") == "monthly":

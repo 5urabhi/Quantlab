@@ -1,4 +1,5 @@
 import {useEffect,useState} from 'react'
+import {indiaStamp} from './indiaMarketClock'
 import {Database,RefreshCw,Search,ArrowRight,Download,HardDrive,Clock3} from 'lucide-react'
 import {marketApi,readableError} from './tradingCockpitApi'
 import ContextDrawer from './ContextDrawer'
@@ -13,7 +14,7 @@ type Entry={source:string;identity:string;name:string;resolution:string;count:nu
 type Report={library_id:string;checked_utc:string;sources:Source[];items:Entry[];total:number;page:number;has_more:boolean;cache_age_seconds:number;note:string}
 type Records={columns:string[];rows:(string|number|null)[][];has_more:boolean;before:string|null;note:string}
 const fmt=(n:number|null|undefined)=>n==null?'Not verified':n.toLocaleString('en-IN')
-const stamp=(s:string|null|undefined)=>!s?'—':s.length===10?s:s.replace('T',' ').replace('+00:00',' UTC').replace(/\.\d{1,6} UTC$/,' UTC')
+const stamp=indiaStamp
 const stateText=(s:string)=>(({stored:'Stored rows',receipt:'Saved receipts',empty:'Empty',not_recorded:'Not recorded',partial:'Partial inventory',not_verified:'Needs inspection'} as Record<string,string>)[s]||s)
 const evidenceText=(s:string)=>(({stored_rows:'Stored database rows',receipt_count_csv_edges:'Receipt count + actual file endpoints',receipt_timestamps:'Saved response timestamps',archive_manifest:'Archive manifest'} as Record<string,string>)[s]||s)
 const sqlSources=new Set(['daily_closes','constituent_quotes','constituent_derivative_quote','constituent_derivative_oi','live_ticks','live_minute_bars','option_quote','option_oi','option_chain','live_depth_books','depth_features','sector_history','prospective_signals','market_context','market_event_receipts','market_news'])
@@ -66,7 +67,7 @@ export default function MarketInventory({compact=false,onAcquire,onReplay,onMode
  const active=report?.sources.filter(s=>s.count!==null&&s.count>0).length||0
  const unresolved=report?.sources.filter(s=>['partial','not_verified'].includes(s.state)).length||0
  return <section className="mi-shell" aria-label="Unified saved market data inventory">
-   <header className="mi-head"><div><small><Database size={15}/> UNIFIED DATA INVENTORY</small><h2>{compact?'Stored observation coverage':'Market Library'}</h2><p>See what is actually stored across historical downloads and the automatic recorder. No new download or duplicate dataset is created by this view.</p></div><div className="mi-head-actions"><button className="ws-button" type="button" disabled={busy} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={15}/>{busy?'Inspecting…':'Refresh inventory'}</button><button type="button" className="ws-button primary" aria-expanded={repair} onClick={()=>setRepair(v=>!v)}>{repair?'Close manual repair':'Manual repair & inspection'} <ArrowRight size={15}/></button></div></header>
+   <header className="mi-head"><div><small><Database size={15}/> UNIFIED DATA INVENTORY</small><h2>{compact?'Stored observation coverage':'Saved market data'}</h2><p>See what is actually stored across historical downloads and the automatic recorder. No new download or duplicate dataset is created by this view.</p></div><div className="mi-head-actions"><button className="ws-button" type="button" disabled={busy} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={15}/>{busy?'Inspecting…':'Refresh inventory'}</button><button type="button" className="ws-button primary" aria-expanded={repair} onClick={()=>setRepair(v=>!v)}>{repair?'Close manual repair':'Manual repair & inspection'} <ArrowRight size={15}/></button></div></header>
    <div className="mi-kpis">
      <div><span><HardDrive size={15}/> Logical library</span><strong>dhan_shared</strong><small>Original records + source receipts</small></div>
      <div><span>Data types with saved rows</span><strong>{report?active+' / '+report.sources.length:'—'}</strong><small>Not a sum of overlapping records</small></div>

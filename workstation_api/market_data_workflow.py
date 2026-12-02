@@ -13,6 +13,7 @@ import math
 import os
 import re
 
+from .india_market_clock import india_today
 from . import dhan_auth, dhan_workspace, model_data_manager, model_registry, pit_index, service
 
 SELECTIONS = frozenset({"nifty50_pit", "banknifty_pit", "watchlist", "all_nse", "all_bse"})
@@ -90,13 +91,13 @@ def _dates(start: str, stop: str, interval: int | None) -> tuple[date, date]:
         first, last = date.fromisoformat(start), date.fromisoformat(stop)
     except (TypeError, ValueError) as exc:
         raise ValueError("Choose valid start and end dates.") from exc
-    if first >= last or last > date.today() + timedelta(days=1):
+    if first >= last or last > india_today() + timedelta(days=1):
         raise ValueError("The end date must follow the start and cannot be in the future.")
     if (last - first).days > 365 * 30:
         raise ValueError("Select at most 30 calendar years of history.")
     if interval not in INTERVALS:
         raise ValueError("Select daily or a supported Dhan candle interval.")
-    if interval is not None and first < date.today() - timedelta(days=365 * 5 + 2):
+    if interval is not None and first < india_today() - timedelta(days=365 * 5 + 2):
         raise ValueError("Dhan intraday history supports only the latest five years.")
     return first, last
 
@@ -226,7 +227,7 @@ def plan(selection: str, from_date: str, to_date: str,
         "master_stamp": source_stamp, "membership_revision": membership_revision,
         "resolved": resolved, "unresolved": unresolved,
         "model_followup": followup, "capacity": capacity,
-        "day": date.today().isoformat(),
+        "day": india_today().isoformat(),
     }
     receipt = sha256(json.dumps(locked, sort_keys=True, separators=(",", ":"),
                                ensure_ascii=False).encode("utf-8")).hexdigest()
@@ -276,6 +277,17 @@ def approve(expected_token: str, selection: str, from_date: str, to_date: str,
 
 def store_verified_dhan_access_token(token: str, *, confirm_local_storage: bool,
                                      client_id: str = "") -> dict:
+    # Manual replacement and automatic rotation must never race on .env.
+    from . import dhan_session_maintenance
+    with dhan_session_maintenance.credential_lock():
+        result = _store_verified_dhan_access_token(
+            token, confirm_local_storage=confirm_local_storage, client_id=client_id)
+    dhan_session_maintenance.wake()
+    return result
+
+
+def _store_verified_dhan_access_token(token: str, *, confirm_local_storage: bool,
+                                      client_id: str = "") -> dict:
     """Persist *verified* read-only Dhan access into ignored local .env only.
 
     The UI's one-time password field never persists in browser state or reports.

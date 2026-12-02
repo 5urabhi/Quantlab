@@ -3,6 +3,9 @@
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
+# Process-local fallback for legacy local-date code. No OS timezone change.
+# Market logic must still use explicit Asia/Kolkata; source instants stay UTC.
+export TZ=Asia/Kolkata
 # Manual historical research can run alongside live recording. Keep CPU and
 # disk priority low and numerical thread pools bounded in these CLI processes.
 manual_research() {
@@ -110,6 +113,36 @@ case "${1:-workstation}" in
     shift
     manual_research -m scripts.run_candle_patterns "$@"
     ;;
+  diagnose-banknifty-v5)
+    if [ ! -x .venv/bin/python ]; then
+      printf 'Python environment missing. First run: bash run.sh setup\n' >&2
+      exit 2
+    fi
+    shift
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    nice -n 15 .venv/bin/python -m unittest discover -s tests -p "test_banknifty_custom_v5*.py" -v
+    manual_research -m scripts.diagnose_banknifty_custom_v5 "$@"
+    ;;
+  banknifty-custom-v5)
+    if [ ! -x .venv/bin/python ]; then
+      printf 'Python environment missing. First run: bash run.sh setup\n' >&2
+      exit 2
+    fi
+    shift
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    nice -n 15 .venv/bin/python -m unittest discover -s tests -p "test_banknifty_custom_v5.py" -v
+    manual_research -m scripts.train_banknifty_custom_v5 "$@"
+    ;;
+  banknifty-v5)
+    if [ ! -x .venv/bin/python ]; then
+      printf 'Python environment missing. First run: bash run.sh setup\n' >&2
+      exit 2
+    fi
+    shift
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    nice -n 15 .venv/bin/python -m unittest discover -s tests -p "test_banknifty_v5.py" -v
+    manual_research -m scripts.benchmark_banknifty_v5 "$@"
+    ;;
   banknifty-sector)
     if [ ! -x .venv/bin/python ]; then
       printf 'Python environment missing. First run: bash run.sh setup\n' >&2
@@ -209,6 +242,9 @@ bash run.sh verify-saved --strict  Nonzero exit if any original inputs remain mi
 bash run.sh audit-models     Read-only audit of every model and active dataset
 bash run.sh audit-models --dataset dhan_shared  Audit shared Dhan only
 bash run.sh audit-models --preflight-only  Check inputs without running models
+bash run.sh diagnose-banknifty-v5  Diagnose frozen V5 checkpoint and directional learning
+bash run.sh banknifty-custom-v5  Custom neural market dynamics training (manifest and audit required)
+bash run.sh banknifty-v5      Read-only nonlinear multi-horizon development screen (manifest and audit required)
 bash run.sh banknifty-sector  Non-ML BANKNIFTY momentum/reversal with sector confirmation
 bash run.sh banknifty-sequence  Optional PyTorch multi-asset sequence forecast research
 bash run.sh banknifty-ohlc    Rolling five-minute BANKNIFTY OHLC forecast research

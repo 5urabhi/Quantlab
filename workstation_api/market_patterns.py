@@ -431,8 +431,10 @@ def repair_display_session(identity="INDEX:BANKNIFTY"):
         DISPLAY_REPAIR_LAST[key]=time.monotonic()
         if not dhan_auth.check_profile().get("ok"):
             raise ValueError("Verify Dhan Data API access in Connections")
-        cockpit_sources.download_spot(identity,local.date().isoformat(),
-                                      (local.date()+timedelta(days=1)).isoformat())
+        with HISTORY_WRITE_LOCK:
+            cockpit_sources.download_spot(identity,local.date().isoformat(),
+                                          (local.date()+timedelta(days=1)).isoformat(),
+                                          completed_before_utc=(local.replace(second=0,microsecond=0)-timedelta(minutes=1)).isoformat())
         with LOCK:
             CACHE.pop(identity,None)
         return display_minutes(identity)

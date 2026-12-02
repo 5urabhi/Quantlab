@@ -333,7 +333,8 @@ def status():
         due_at,due_reason=_effective_schedule(state)
     except (ValueError,TypeError):
         due_at,due_reason=state.get("next_due_utc"),state.get("next_due_reason")
-    return {"version":VERSION,"coverage_sources":sources,"option_progress":active_counts if cfg["enabled"] and last.get("state")=="running" else None,"config":cfg,"last_run":state.get("last_run"),"target":_target(now),
+    from . import intraday_catchup
+    return {"current_session":intraday_catchup.status(),"version":VERSION,"coverage_sources":sources,"option_progress":active_counts if cfg["enabled"] and last.get("state")=="running" else None,"config":cfg,"last_run":state.get("last_run"),"target":_target(now),
             "next_due_utc":due_at,"next_due_reason":due_reason,
             "connection_failure_count":state.get("connection_failure_count",0),"batch_id":state.get("batch_id"),
             "safe_window":safe_window(now),"backfill_mode":last.get("backfill_mode","standard") if last.get("state")=="running" and safe_window(now) else "standard" if safe_window(now) else "live_priority",
@@ -371,6 +372,13 @@ def credentials_verified():
         cfg=config()
         if not cfg["enabled"]:
             return False
+        from . import intraday_catchup
+        current=intraday_catchup.status()
+        if current.get("reason")=="dhan_connection_unverified" and current.get("state")=="partial":
+            current["next_due_utc"]=_now().isoformat()
+            current["reason"]="credentials_verified"
+            intraday_catchup._save(current)
+            WAKE.set()
         state=_state()
         last=state.get("last_run") or {}
         due,reason=_effective_schedule(state)
@@ -1003,7 +1011,9 @@ def run(*,progress=None,now=None):
             state["last_run"]=report
             _save_state(state)
 
-def _worker(submit):
+def _worker(submit,submit_catchup=None):
+    from . import intraday_catchup
+    launch_scope=None
     while not STOP.is_set():
         # Clear before reading the checkpoint so a wake arriving during a
         # scheduling check cannot be lost at the end of the iteration.
@@ -1015,18 +1025,37 @@ def _worker(submit):
             # the Dhan token, provider cooldown, and slower history job cadence.
             if cfg.get("enabled") and cfg.get("constituents"):
                 bank_constituents.maybe_refresh_current_membership(maintenance=True)
-            if _due(cfg,state,_now()):
+            now=_now()
+            if submit_catchup is not None:
+                # New process / session / authorization gets one fixed
+                # completed-minute snapshot, not a moving download target.
+                scope=(_local(now).date(),cfg["enabled"],cfg["index"],cfg["constituents"],cfg["bank_panel"])
+                if scope!=launch_scope:
+                    if intraday_catchup.begin(cfg,now):
+                        launch_scope=scope
+                    elif not cfg["enabled"] or not cfg["index"]:
+                        launch_scope=None
+                if intraday_catchup.due(cfg,now):
+                    submit_catchup()
+                    WAKE.wait(30)
+                    continue
+                # Respect provider cooldown saved by the prioritized lane.
+                current=intraday_catchup.status()
+                if current.get("reason")=="provider_rate_limit" and current.get("next_due_utc") and datetime.fromisoformat(current["next_due_utc"])>now:
+                    WAKE.wait(30)
+                    continue
+            if _due(cfg,state,now):
                 submit()
         except (OSError,ValueError,TypeError,RuntimeError):
             pass
         WAKE.wait(30)
 
-def start(submit):
+def start(submit,submit_catchup=None):
     global THREAD
     with LOCK:
         if THREAD and THREAD.is_alive():return
         STOP.clear()
-        THREAD=Thread(target=_worker,args=(submit,),daemon=True,name="market-library-maintenance")
+        THREAD=Thread(target=_worker,args=(submit,submit_catchup),daemon=True,name="market-library-maintenance")
         THREAD.start()
 
 def shutdown():

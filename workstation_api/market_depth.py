@@ -237,8 +237,6 @@ def start_live(identity: str, depth: int = 20, duration_seconds: int = 120,
     if not token:
         raise ValueError("Connect Dhan access token in the local Trading Cockpit")
     from . import dhan_option_chain
-    client=dhan_option_chain._client_id(token)
-    url=_live_endpoint(depth,client,token)
     try:
         from websockets.sync.client import connect
     except ImportError as exc:
@@ -267,10 +265,16 @@ def start_live(identity: str, depth: int = 20, duration_seconds: int = 120,
             try:
                 # Never surface the URL because the Dhan authentication token
                 # is necessarily in its query string per the official protocol.
+                token=os.getenv("DHAN_ACCESS_TOKEN","").strip()
+                client=dhan_option_chain._client_id(token)
+                url=_live_endpoint(depth,client,token)
+                last.clear()  # Never combine book halves across socket sessions.
                 with connect(url,open_timeout=12,close_timeout=3,
                              max_size=12+(depth*16)*50) as ws:
                     ws.send(json.dumps(request))
                     while time.monotonic()<until and not signal.is_set():
+                        if os.getenv("DHAN_ACCESS_TOKEN","").strip()!=token:
+                            break
                         try:
                             payload=ws.recv(timeout=1.0)
                         except TimeoutError:

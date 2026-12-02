@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {Clock3, RefreshCw, ShieldCheck, Radio, History, ClipboardList, Settings2, ArrowRight, BarChart3, Code2} from 'lucide-react'
 import {nseMarketWindow} from './tradingMarketSession'
+import {indiaDate as currentIndiaDate,shiftIndiaDay} from './indiaMarketClock'
 import SavedCaptureReview from './SavedCaptureReview'
 import MarketReplayPanel from './MarketReplayPanel'
 import StrategyWorkbench from './StrategyWorkbench'
@@ -8,6 +9,7 @@ import ResearchPythonLab from './ResearchPythonLab'
 import {marketApi,marketPost,readableError} from './tradingCockpitApi'
 import './trading-cockpit.css'
 import LiveFeedPanel from './LiveFeedPanel'
+import DhanRenewalPanel from './DhanRenewalPanel'
 import TradingAcceptancePanel from './TradingAcceptancePanel'
 import {ManualTradeCharts,PredictionCharts} from './TradeJournalCharts'
 import type {OptionContract} from './OptionChainLive'
@@ -34,7 +36,7 @@ type TradeJournal = {trades:ManualTrade[];summary:{open:number;closed:number;clo
 const api = marketApi
 const fmt=(v:number|null|undefined,digits=2)=>v===null||v===undefined?'—':v.toLocaleString('en-IN',{maximumFractionDigits:digits})
 const post=(path:string,body:unknown)=>marketPost<unknown>(path,body)
-const indiaDate=(offsetDays=0)=>{const d=new Date();d.setUTCDate(d.getUTCDate()+offsetDays);return d.toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'})}
+const indiaDate=(offsetDays=0)=>shiftIndiaDay(currentIndiaDate(),offsetDays)
 
 export type TradingCockpitView=CockpitView
 export default function TradingCockpit({selectedView,focusLive,integrated=false,
@@ -509,6 +511,7 @@ export default function TradingCockpit({selectedView,focusLive,integrated=false,
       {dhanCheck&&!dhanCheck.ok&&<p className="tc-warning">{dhanCheck.message}</p>}
       {tokenError&&<div className="tc-error" role="alert">{tokenError}</div>}
       {tokenMessage&&<p className="tc-confirm" role="status">{tokenMessage}</p>}
+      <DhanRenewalPanel/>
       {tokenForm&&<form className="tc-token-form" onSubmit={event=>void connectDhan(event)}>
         <label>New token from Dhan Web<input type="password" autoComplete="off" value={dhanToken} onChange={event=>setDhanToken(event.target.value)} placeholder="Paste Dhan access token"/></label>
         <label>Optional Dhan client ID (normally discovered automatically from your broker profile)
