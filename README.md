@@ -1,10 +1,11 @@
 # QuantLab — Canonical project guide
 
-**Last consolidated: November 27, 2026. Research scope updated: November 28, 2026.** This README is the single maintained human-readable project document. Before implementing, researching, reviewing, planning, or merging QuantLab changes, **read this file first**. Update the relevant section here whenever scope, commands, verified evidence or priorities change. Do not create parallel roadmaps, status files, or general-purpose guides. Source code, tests, machine-readable configurations and generated local research artifacts remain separate. If the code, a dated data audit, or current tests contradict an older description, report the discrepancy and correct this README rather than claiming completion.
+**Last consolidated: November 27, 2026. Research scope updated: December 1, 2026.** This README is the single maintained human-readable project document. Before implementing, researching, reviewing, planning, or merging QuantLab changes, **read this file first**. Update the relevant section here whenever scope, commands, verified evidence or priorities change. Do not create parallel roadmaps, status files, or general-purpose guides. Source code, tests, machine-readable configurations and generated local research artifacts remain separate. If the code, a dated data audit, or current tests contradict an older description, report the discrepancy and correct this README rather than claiming completion.
 
 ## Contents
 
 1. [Mission and scope](#mission-and-scope)
+   - [Small-capacity opportunity research](#small-capacity-opportunity-research-december-1-2026)
 2. [Current evidence and priorities](#current-evidence-and-priorities)
    - [Live research checklist](#live-research-checklist)
    - [End-to-end option decision research roadmap](#end-to-end-option-decision-research-roadmap)
@@ -26,7 +27,7 @@ QuantLab is a local-first quantitative research workstation (React/Vite + FastAP
 
 **The final product objective, reaffirmed by the project owner on November 27, 2026, is an intelligent BANKNIFTY options decision-support and research system.** At each eligible decision, determine whether to enter, which exact CE/PE contract or supported defined-risk spread to select, at what price and size, how long to hold, whether to continue holding or exit/adjust as conditions change, and when to abstain. Optimize net option returns subject to risk, liquidity, funding, cost and evidence constraints; a correct underlying direction alone is insufficient. The user wants a minutes-scale research edge rather than a speed competition with institutional market makers.
 
-**The immediate P0 research priority is BANKNIFTY spot forecasting using underlying-market information only (owner clarification, November 28, 2026).** BANKNIFTY is the sole final prediction target; inputs may include its own completed price/technical history, point-in-time constituent stock histories and their technical features, verified constituent weights, relevant domestic indices, and time-aligned global underlying-market context. Futures/basis/OI may be investigated later as a separately supported underlying-market input, not as an options study. No option premiums, option OI/IV/Greeks, option-chain features, option-derived sentiment, option auxiliary targets, or option execution/selection experiments in the current research pipeline. Do not run the optional V3 options ablation or retrain OptionDynamics. Preserve existing options code, collected archives, completed experiments and already-authorized maintenance without making them dependencies of spot forecasting. The eventual options decision-support product remains the long-term goal, but all new option modeling, strategy, premium-response, strike-selection and execution research is deferred until the underlying model passes retrospective and independent prospective directional qualification. A completed negative experiment is not a qualified predictor. V3 underlying-only and V4 already satisfy the no-options input rule; improve verified inputs and test their incremental information rather than remove features that are already excluded or blindly increase model capacity.
+**Existing BANKNIFTY forecasting lane (owner clarification, November 28, 2026; retained December 1).** BANKNIFTY is the sole final prediction target of this lane; inputs may include its own completed price/technical history, point-in-time constituent stock histories and their technical features, verified constituent weights, relevant domestic indices, and time-aligned global underlying-market context. Futures/basis/OI may be investigated later as a separately supported underlying-market input, not as an options study. No option premiums, option OI/IV/Greeks, option-chain features, option-derived sentiment, option auxiliary targets, or option execution/selection experiments in the current research pipeline. Do not run the optional V3 options ablation or retrain OptionDynamics. Preserve existing options code, collected archives, completed experiments and already-authorized maintenance without making them dependencies of spot forecasting. The eventual options decision-support product remains the long-term goal, but all new directional option modeling, premium-response, strike-selection and execution research in this lane is deferred until the underlying model passes retrospective and independent prospective directional qualification. The independent small-capacity and microstructure research lane below is now authorized for read-only research; it does not relax this forecast gate. A completed negative experiment is not a qualified predictor. V3 underlying-only and V4 already satisfy the no-options input rule; improve verified inputs and test their incremental information rather than remove features that are already excluded or blindly increase model capacity.
 
 The intended deliverable is a research-validated recommendation/decision workflow and prospective paper simulator, not authorization to send live broker orders. Actual returns are uncertain; a valid research result may conclude that no net edge is demonstrable.
 
@@ -35,6 +36,88 @@ The desired spot forecast is a coherent distribution of future BANKNIFTY OHLC/re
 Other existing product capabilities must remain usable: Guided Research; mathematical model laboratory; equity index/factor and risk studies; Data Centre/Market Library; saved experiments, charts and results; read-only live and historical Trading Cockpit; separate directional, spread and paper-research workflows. Use existing modules rather than build a second application.
 
 **Rules for future work:** prediction first, strategy second, execution third. Reuse the canonical market store and supported models. Start with a small verifiable change, measure the result, and expand only if it materially serves the current goal. Do not promise a trading edge, claim a complete dataset from a requested range, or report synthetic results as actual evidence.
+
+## Small-capacity opportunity research (December 1, 2026)
+
+**Owner-approved expansion:** prioritize opportunities that can support small positions and survive seconds to minutes of execution delay, rather than competing for every tick against colocated institutional market makers. BANKNIFTY forecasting remains a separate lane, with its existing underlying-only constraints. References to deferred options research in older roadmaps apply to that forecast-dependent lane, not independent, explicitly authorized read-only feed and microstructure experiments. No live broker orders are authorized.
+
+### Research order
+
+| Priority | Hypothesis | Status / next evidence |
+| --- | --- | --- |
+| P0 | Cross-sectional cash-equity residual mean reversion and momentum | Initial fixed-rule read-only baseline: six local regression tests passed; 61 equities/60 observed sessions; negative net results and early-window missing exits. Cost/source diagnostics next; no live promotion. |
+| P1 | Temporary liquidity dislocations and selective bid-ask spread capture | Preserve negative BANKNIFTY baseline; collect original quotes and measure spread persistence, displayed size, quote replacement, post-fill markouts, costs and simulated delay. No actual queue position or fill claim. |
+| P1 | Sector-relative signals and sector rotation | Need dated sector/constituent mappings and consistent price histories; compare matched sector-relative and broad-market baselines. |
+| P2 | Selected stock options, longer-dated index options and defined-risk spreads | Screen actual liquidity, expiry, settlement, funding, bid/ask depth and fees. Do not assume lower volume implies lower institutional presence; physical-settlement exposure must be controlled. |
+| P2 | Event-driven reaction over minutes | Need original publication times and point-in-time events; avoid announcement hindsight. |
+| P3 | Predictive inventory-aware market making | Only if observed liquidity and adverse-selection evidence support a positive expected net edge. Assess fill probability, cancellation limits and inventory risk before RL. |
+
+### Baseline already measured
+
+December 1 IST operator capture: 600 seconds, 12 BANKNIFTY option contracts, 17,028 paired 20-level books, no local recorder drops. Median computation 0.0428 ms, receive-to-decision 4.3107 ms (p95 8.3886 ms), same-connection receipt gap 207.3131 ms (p95 932.9119 ms). These are local receipt metrics, not exchange-event latency. The 10 ms delayed touch-policy replay resolved 76 hypothetical paths with mean broker-net -127.34 INR and zero positive paths; inside-0.05 resolved 74 with mean -120.54 INR and zero positive paths. Neither is evidence of profitable market making. Many candidates had data gaps; overlapping paths, quote crossing fill proxies and one short session limit inference. This was same-contract spread capture, not a vertical option spread.
+
+Separate branch research/dhan-feed-lab contains the bounded multi-feed diagnostic and tests; it is not part of this main-based research change. December 1 local test: six diagnostic tests passed and both feeds completed 600-second capture of four options. Five-level: 3,598 books, 2,754 distinct consecutive top states; twenty-level: 6,967 books, 3,395 distinct consecutive top states. Per-contract median receipt gaps 313–677 ms vs approximately 204 ms. Five-level was earlier in 730/841 uniquely matched top-price/quantity state changes (median advantage 349–441 ms depending on contract); this is not proof of identical exchange events or universal feed priority. Dhan depth endpoint DNS observed by operator resolves to AWS Hyderabad (ap-south-2) load balancers, while California TCP connect timings were approximately 312–318 ms for twenty-depth. This does not measure steady-state quote transport or execution latency. Compare five-level and twenty-level feeds locally first; consider Hyderabad/Mumbai and optional 200-level entitlement only if evidence warrants expense. No AWS purchase is necessary for initial equity tests.
+
+### First executable experiment
+
+Use existing receipt-verified NSE cash-equity minute files through the canonical underlying audit loader. No new market data download, no alternate store. Select a long-only residual loser (mean reversion) or winner (momentum) relative to the median contemporaneous 15-minute return of at least ten observed equities. Fixed 40 bps threshold, decisions every 15 minutes, one-minute execution delay after the next bar boundary, 15-minute hold, whole shares sized from decision price, one concurrent position, no overnight positions. Default simulated account INR 100,000, INR 10,000 maximum allocation per trade, INR 60 assumed round-trip charge; stress 5/10/20 bps slippage per side. Do not force trades. Missing formation prices exclude that instrument; missing entry and unresolved exits are counted, with an unresolved exit blocking that independent account. Earlier/later chronological windows are separately funded descriptive tests, not independent out-of-sample qualification.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_small_capacity.py" -v
+.venv/bin/python -m scripts.benchmark_small_capacity --days 90 --capital 100000 --allocation 10000
+```
+
+Report JSON under results/small_capacity_*.json includes source hashes and states, actual observed universe/session counts, separate policy/cost/date results, daily P&L, decisions and trade details. The scanner uses the available receipt-backed archive universe (not a guaranteed 500-stock or point-in-time NSE universe); it is not yet sector neutral, not market neutral, and does not establish actual fills or tax-inclusive returns. The cash-equity minute-open proxy lacks executable quotes, corporate-action assurance, liquidity/volume-based capacity and full intratrade risk. No claim of a lower number of institutional competitors can be made from these observations.
+
+### December 1 IST local results and next diagnostic
+
+Operator ran six small-capacity regression tests successfully and evaluated 61 receipt-backed NSE equity identities over 60 observed sessions. The earlier 42-session window was blocked by an unresolved exit after 13 resolved mean-reversion or 10 resolved momentum trades; 40/41 subsequent sessions respectively were skipped. Do not describe those earlier totals as full-window returns or silently impute the missing exits. The later 18-session independent accounts completed: net mean reversion/momentum respectively -4,996.58/-6,173.53 INR (5 bps per side), -5,879.68/-7,129.40 INR (10 bps), -7,410.13/-9,275.75 INR (20 bps). At 5 bps the resolved counts were 77/98, positive net counts 2/5, and average net -64.89/-63.00 INR. Adding back the assumed fixed INR 60 yields approximately -4.89/-3.00 INR after slippage but before fixed fees. These are not qualified signals. The 60 INR assumption is a research stress charge, not verified cash-equity tariff; it is 0.6% of maximum 10,000 INR allocation. Do not select cheaper assumptions post hoc to claim success.
+
+Use the newly added read-only report diagnostic before any new parameter search. It separates raw OHLC price-proxy gross, modeled slippage and fixed fees on the exact original resolved trades; identifies the unresolved instrument/date/minute; reconciles reported sums; never fabricates exit prices or alternative account results. Three diagnostic regression tests passed locally. Operator artifact: results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_diagnose_small_capacity.py" -v
+.venv/bin/python -m scripts.diagnose_small_capacity --report results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json
+```
+
+### Cost decomposition and matched-horizon signal study
+
+Operator diagnostic: three tests passed. In the later 18-session 5-bps-per-side scenario, mean reversion had raw mean gross INR 4.7973, slippage INR 9.6879, mean after-slippage before fixed charge INR -4.8906, mean net INR -64.8906; raw gross positive 49/77, net positive 2/77. Momentum raw mean gross INR 6.7306, slippage INR 9.7258, mean after-slippage before fixed charge INR -2.9952, mean net INR -62.9952; raw gross positive 49/98, net positive 5/98. At all tested slippage levels, break-even fixed fee is negative. Removing fixed charges alone is insufficient. Gross proxy movements are small and do not establish incremental predictive edge against contemporaneous market controls.
+
+Both earlier-window unresolved exits were scheduled at minute 362 (15:17 IST), with entry minute 347 (15:02 IST): NSE_EQ:5097 on 2026-09-03 (reversion), NSE_EQ:1232 on 2026-09-02 (momentum). Current cash session policy only applies the reviewed 360-minute cutoff to 16 bank identities; neither of the unresolved identities is in that set. The identical late exit timing motivates a source audit, not an assumption that missing data or an exchange schedule is proven. Retain original reports unchanged. No repair requests without verified evidence.
+
+New exploratory script scripts/study_small_capacity_signals.py uses the original report's date partitions and receipt-verified identities, records any source hash drift, and audits the actual last observed open-price slot and missing earlier slots for both unresolved trades. Compare fixed 15/30/60/120-minute delayed gross returns at identical scheduled decisions (15-minute formation, 40-bps signal threshold, minimum ten peers, one-minute delay after next bar boundary). All hypothetical exits at or before 15:00 IST, a conservative research cutoff rather than a claimed exchange schedule. Each selected extreme is compared to the median realized return of other decision-time-qualified equities on the same entry/exit interval; require at least nine observed controls and 80% control coverage. Account for missing selected and control endpoints, measure gross and excess bps and cost-hurdle exceedance, aggregate by session, and report descriptive day-resampling intervals. Both date windows have already been examined; no independent validation or claim of significance. Overlapping event outcomes are not account P&L or orders. No threshold search, synthetic prices, portfolio leverage or downloads. Five regression tests passed locally; see next subsection. Sector-specific research still needs reviewed dated classification sources and is not implemented.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_small_capacity_signal_study.py" -v
+.venv/bin/python -m scripts.study_small_capacity_signals --reference results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json
+```
+
+### Matched-horizon results and coverage-composition audit
+
+December 1 operator run: all five signal-study regression tests passed. Original source hash drift was empty, 61 identities available across the union. Both prior unresolved exit instruments had exactly 360 observed open slots on their respective dates, last observed slot 359 (15:14 IST), no missing slots through 15:00, and no planned exit slot 362. This is direct source evidence for those two dates, not a general proof of exchange eligibility or all future session lengths. No repair of absent post-close prices.
+
+| Policy / window | 15m gross / excess bps | 30m gross / excess bps | 60m gross / excess bps | 120m gross / excess bps |
+| --- | ---: | ---: | ---: | ---: |
+| Reversion, earlier | -1.0521 / -0.0725 | -1.0195 / 1.4148 | -1.7624 / 2.8481 | -11.3176 / -2.8541 |
+| Reversion, later | 6.8144 / 1.5924 | 14.0843 / 5.4286 | 15.8680 / 10.1517 | 25.1917 / 13.4456 |
+| Momentum, earlier | -2.1786 / -1.6814 | -3.3267 / -1.0169 | -4.3570 / 0.3577 | -10.1768 / -0.0259 |
+| Momentum, later | 9.8766 / 8.0528 | 15.9943 / 10.8954 | 17.7916 / 8.9966 | 34.9114 / 18.3643 |
+
+Earlier/later scheduled decisions 588/252, matched reversion events 366/85, momentum 418/118 at each horizon. No missing selected/control endpoints for matched eligible events. Later mean reversion at 120m had equal-session excess 16.2287 bps, descriptive day-bootstrap interval [3.1436,27.6611] over 17 sessions; earlier interval [-8.316,8.8312]. Later momentum at 120m event-mean excess 18.3643 bps but day-level interval [-9.1919,31.5419]. Multiple inspected horizons and already-used dates prevent independent significance claims. Even the later gross averages do not clear the initial roughly 70 bps cost hurdle at INR 10,000 allocation.
+
+**Composition confound:** earlier mean peer count per matched reversion/momentum event 47.2186/47.5766 (17,282/19,887 control observations); later both exactly 13 (1,105/1,534). The 61-name archive union is not a constant observed universe. Recent improvement may reflect both market regime and changing instrument coverage; do not attribute it to a predictive strategy. Original report results/small_capacity_signal_study_0ef18acf01324f8090fc60fd4d5591de.json.
+
+Next diagnostic scripts/audit_small_capacity_cohort.py checks formation coverage per identity and per session using the identical original schedule and verified source hashes. It selects a retrospective fixed cohort with at least 90% formation availability in each of the already inspected windows, requires at least ten identities and full cohort formation and matched control endpoints, and repeats the same four horizons and fixed policies. The report lists identities that were available earlier but not later and known bank-union names; no current sector membership is inferred. Selection uses availability from both windows and is descriptive only, not prospective or PIT. If too few names qualify, report insufficient coverage rather than silently weakening the threshold. If original hashes drift, stop and report. No new data acquisition, real orders, return-dependent cohort tuning or net account claims. Five regression tests added, execution pending.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_small_capacity_cohort.py" -v
+.venv/bin/python -m scripts.audit_small_capacity_cohort --reference results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json
+```
+
+### Promotion gates
+
+Freeze parameters before new data, audit point-in-time universe and corporate actions, compare simple cash/no-trade and momentum controls on matched dates, record data gaps and unresolved outcomes, verify tariffs and executable liquidity, and evaluate non-overlapping accounts under realistic delays/slippage. Expand to sector-specific and option lanes only with source-specific evidence. Require independent prospective paper testing before any live deployment discussion. Report negative results and abstentions; do not optimize thresholds repeatedly on a reused evaluation period.
 
 ## Current evidence and priorities
 
