@@ -622,6 +622,10 @@ def _paired_books(blob: bytes, chosen: dict[str, dict],
         try:
             identity = chosen[security]["identity"]
             book = market_depth._snapshot(bid, ask, identity, received, 20)
+            # Local half-book receipt times are not exchange timestamps.
+            book["bid_received_utc"] = (received if packet["side"]=="bid" else last_received).isoformat()
+            book["ask_received_utc"] = (received if packet["side"]=="ask" else last_received).isoformat()
+            book["pair_skew_ms"] = abs((received-last_received).total_seconds())*1000.
             output.append((book, chosen[security]))
         except (ValueError, KeyError, TypeError):
             if diagnostics is not None:
