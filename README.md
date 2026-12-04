@@ -147,6 +147,17 @@ Freeze parameters before new data, audit point-in-time universe and corporate ac
 
 ## Current evidence and priorities
 
+### December 4 fixed-cohort source revision recovery
+The operator successfully fast-forwarded to 6b4171a and the December 1 fixed-cohort audit stopped on whole-file hash/state drift for 14 verified bank identities. Automatic source updates are a plausible cause; old reference does not include date-window fingerprints and cannot establish that the original dates' prices are unchanged. New benchmarks and cohort reports retain original whole-file receipt verification plus a versioned SHA-256 fingerprint of the normalized research date-window grid (including missing slots, OHLCV, dates, shape and interval). The cohort audit accepts matching window fingerprints despite different whole-file hashes; refuses changed or legacy-unknown windows by default; explicit --rebaseline recalculates a NEW retrospective report on the original reference dates and verified identities and records old/current source hashes and window comparison status. Unverified sources cannot be overridden. The previous original report is not rewritten; no independent holdout, source completeness, execution or profitability claim. A new cohort audit report can itself serve as the reference for another cohort audit. To recover the original study using the latest verified data, with the new branch or merged code:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_small_capacity_cohort.py" -v
+.venv/bin/python -m scripts.audit_small_capacity_cohort --reference results/small_capacity_2d66afda747a4005b2b05c4d03e36133.json --rebaseline
+```
+
+December 4 UTC local verification also establishes 9/9 mathematical and 26/26 original-input calculations, no source changes, Heston 384 returns (252 minimum, 303 preferred), 188 full / 12 valid partial / zero invalid sampled depth books, and one qualifying subsecond capture day with no complete proxy account. Both empirical research issues remain open. PR #196 passed both CI workflows and merged as 6b4171a; live continuity remains pending.
+
+
 ### December 4 reliability tranche (implementation, live acceptance pending)
 
 December 3 IST operator evidence: 03:01:36 automatic Dhan renewal requested with 14,123 seconds remaining; HTTP 200, response shape top_token, replacement_saved, profile verified, state renewed with 86,362 seconds remaining. Subsequent profile still ready at 11:32:28. This live result verifies the alternate token field fix for one real renewal, not every future renewal. Do not regenerate a valid token unnecessarily.
