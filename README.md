@@ -127,7 +127,7 @@ New script scripts/research_spread_accounts.py adds independently funded INR 100
 # Without --capture: inspect existing completed captures, one per IST date.
 ```
 
-New offline tests committed, execution pending. Issue #93 remains open until the remaining evidence and acceptance requirements are addressed.
+The original issue #93 offline tests passed in PR #193; further live and empirical validation pending. Issue #93 remains open until the remaining evidence and acceptance requirements are addressed.
 
 ### Issue #84: local acceptance evidence
 
@@ -146,6 +146,27 @@ Issue remains open until local artifacts, live receipt evidence and research acc
 Freeze parameters before new data, audit point-in-time universe and corporate actions, compare simple cash/no-trade and momentum controls on matched dates, record data gaps and unresolved outcomes, verify tariffs and executable liquidity, and evaluate non-overlapping accounts under realistic delays/slippage. Expand to sector-specific and option lanes only with source-specific evidence. Require independent prospective paper testing before any live deployment discussion. Report negative results and abstentions; do not optimize thresholds repeatedly on a reused evaluation period.
 
 ## Current evidence and priorities
+
+### December 4 reliability tranche (implementation, live acceptance pending)
+
+December 3 IST operator evidence: 03:01:36 automatic Dhan renewal requested with 14,123 seconds remaining; HTTP 200, response shape top_token, replacement_saved, profile verified, state renewed with 86,362 seconds remaining. Subsequent profile still ready at 11:32:28. This live result verifies the alternate token field fix for one real renewal, not every future renewal. Do not regenerate a valid token unnecessarily.
+
+December 2 observed wide-depth status: 10:01:16 to 10:02:17 IST, same recorder session; received pairs 43,374 to 77,201 and saved samples 1,718 to 2,890; 4→2→0→4 connected slots around a selection change. The earlier all-socket restart was an implementation issue, separate from unassigned keepalive timeouts. New stable four-slot pool retains verified IDs in their previous slot, packs core first, refreshes metadata without reconnecting unchanged subscriptions, retires affected readers before replacement, and retries failed sockets independently with bounded backoff. Initial 120-core / 80-exploration selection can retain two full 50-ID core sockets in pure exploration rotation; mixed slots can still interrupt 20 core IDs. No additional connections beyond four depth sockets plus the existing quote/index socket. Global token/configuration changes or coordinator errors can still restart the whole pool. Source freshness now depends on actual slot connectivity. New books include local capture_connection_id and capture_socket metadata; local date-partitioned depth_socket_events_YYYYMMDD.jsonl in the existing market-depth directory records attempt, subscription_sent, first_valid_pair, ended and instrument IDs, without credential material. First valid pair is socket-level, not proof of per-contract continuous data or exact exchange-event timing; abrupt process termination may leave an open event. Ledger faults are surfaced; queued samples abandoned at policy shutdown are counted as a storage gap. Original provider packet hashes are unchanged. Existing subsecond research gets distinct per-socket attempt epochs.
+
+NSE December 7 revised continuous and expiry policy already exists in nse_session_policy.py (NSE/CMTR/77355, NSE/FAOP/77356). Wide reader now uses exact earliest selected index expiry close, drops post-cutoff receipt, and refreshes the selection at the boundary. This does not derive settlement values from CAS closes or certify broker square-off times; settlement VWAP research needs original constituents and weights.
+
+December 2 daily /charts/historical requests for 14 banks returned HTTP 400 while corresponding minute requests succeeded. Raw rejected bodies were not retained; publication timing/future exclusive end-date is a plausible cause, not conclusively verified. Supplemental automatic finalized-daily repair now defers a missing same-day/very-early-next-day original daily candle to 02:00 IST of the following calendar day (conservative local policy, not a Dhan SLA). Existing genuine minute recovery is independent. Once past that boundary, an older same-session premature attempt marker can be retried once; a new real attempt receives normal shared repair cooldown. Historical provider errors remain explicit and no synthetic daily close replaces original data. Dhan community support notes daily EOD updates around midnight: https://madefortrade.in/t/historical-data-api-not-returning-latest-available-data/45240. Maintenance v9 preserves 30-second productive retries, provider cooldowns, market/storage guards and existing error retries, and schedules 30-minute idle rechecks only when a completed authorized scan reports no actionable index windows, equity dates or options requests. Target/config/manual changes still wake the scheduler. Missing/unknown sources are not marked checked.
+
+Offline regression targets:
+```bash
+.venv/bin/python -m unittest discover -s tests -p "test_depth_socket_pool.py" -v
+.venv/bin/python -m unittest discover -s tests -p "test_wide_option_depth.py" -v
+.venv/bin/python -m unittest discover -s tests -p "test_data_maintenance.py" -v
+.venv/bin/python -m unittest discover -s tests -p "test_banknifty_membership_maintenance.py" -v
+```
+
+Next live acceptance: observe at least two 90-second rotations, retain healthy slot connection IDs across a pure exploration change, verify per-slot reconnect counters and local receipt gaps, confirm all recovered books use original valid hashes, no more than four depth connections, no unexplained storage drops, and check actual Dec 7 session boundaries with source receipts. Run issue #84 and #93 local verification on saved data. Remaining: independent recorder process lifecycle, storage/replay benchmark, full interval coverage audit, calibrated queue/fill and TwoClock feasibility research, fixed-cohort signal studies, prospective holdout, opportunity UI. Do not enable live execution or close research issues on software tests alone.
+
 
 **November 30 feature-group benchmark (operator-provided local output):** 1,231 observed sessions, five-minute horizon, chronological frozen V4 splits, 79,339/79,694 observed training anchors and 3,479/3,479 each for validation and evaluation (49 sessions each). E ranked first by validation three-class Brier (0.485260), but evaluation Brier 0.598135 and conditional sign accuracy 51.40% do not establish directional qualification. B evaluation Brier 0.596952 and conditional sign accuracy 51.56% are descriptive, not a post-hoc model selection rule. D_verified/D_estimated blocked by insufficient as-of weight support; G blocked by no verified historical futures contract/roll adapter. Preserve the frozen report `banknifty_feature_groups_ff1d2b278d8348a7bc0ab0382f8898da.json`; do not promote or tune on evaluation. Next: inspect causal support and validation-only incremental features before a new independently held-out evaluation.
 

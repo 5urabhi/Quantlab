@@ -170,6 +170,16 @@ def status() -> dict:
         except (ValueError, TypeError, KeyError):
             return 999999.
     subscribed = {c["identity"] for c in state["contracts"]}
+    # Stable subscriptions can leave holes in the four slots. For legacy
+    # status fixtures (without explicit slot assignments) preserve the old
+    # process-local contract order convention.
+    selected_slots = {c["identity"]: c.get("socket_index", i//50)
+                      for i,c in enumerate(state["contracts"])}
+    connected_indices = set(state["connected_socket_indices"])
+    explicit_slots = any("socket_index" in c for c in state["contracts"])
+    def contract_connected(identity):
+        return (state.get("connected", False) and
+                (not explicit_slots or selected_slots.get(identity) in connected_indices))
     observed = state["observed_by_contract"]
     wide = cfg["selection_mode"] == "atm_contracts_100_each"
     for identity, info in state["latest"].items():
@@ -177,7 +187,7 @@ def status() -> dict:
         # original packet pairs are arriving. Never confuse those clocks.
         age = _age(info.get("received_utc"))
         feed_age = _age(observed.get(identity)) if wide else age
-        source_fresh = (state.get("connected", False) and market_open
+        source_fresh = (contract_connected(identity) and market_open
                         and feed_age <= 10)
         info["age_seconds"] = round(age, 1)
         info["feed_age_seconds"] = round(feed_age, 1) if feed_age < 999999 else None
@@ -187,7 +197,7 @@ def status() -> dict:
     state["contracts_with_saved_books"] = len(subscribed & set(state["latest"]))
     state["contracts_with_recent_packets"] = sum(
         1 for identity in subscribed
-        if _age(observed.get(identity)) <= 10 and state.get("connected")
+        if _age(observed.get(identity)) <= 10 and contract_connected(identity)
         and market_open) if wide else state["contracts_with_saved_books"]
     state["sockets_with_recent_pairs"] = sum(
         1 for ts in state["socket_last_paired_utc"].values()
@@ -207,10 +217,13 @@ def status() -> dict:
             ask_age = _age(stamps.get("ask"))
             pair_age = _age(observed.get(identity))
             saved_age = _age(state["latest"].get(identity, {}).get("received_utc"))
-            recent_bid = bid_age <= 60
-            recent_ask = ask_age <= 60
-            recent_pair = pair_age <= 60
-            if recent_pair and saved_age < 999999:
+            active_socket = contract_connected(identity) and market_open
+            recent_bid = active_socket and bid_age <= 60
+            recent_ask = active_socket and ask_age <= 60
+            recent_pair = active_socket and pair_age <= 60
+            if not active_socket and explicit_slots:
+                label = "socket_not_connected"
+            elif recent_pair and saved_age < 999999:
                 label = "valid_book_saved"
             elif recent_pair:
                 label = "valid_pair_not_yet_saved"
@@ -228,31 +241,32 @@ def status() -> dict:
                 return round(value, 1) if value < 999999 else None
             receipts[identity] = {
                 "status": label,
-                "socket": index // 50 + 1,
+                "socket": selected_slots[identity] + 1,
                 "bid_age_seconds": readable_age(bid_age),
                 "ask_age_seconds": readable_age(ask_age),
-                "pair_age_seconds": readable_age(pair_age),
+                "pair_age_seconds": readable_age(pair_age) if active_socket else None,
                 "saved_age_seconds": readable_age(saved_age),
                 "has_ever_saved_book": saved_age < 999999,
             }
-        connected_indices = set(state["connected_socket_indices"])
+        by_slot = {slot:[row for row in selected if selected_slots[row["identity"]]==slot]
+                   for slot in sorted(set(selected_slots.values()))}
         state["socket_health"] = [{
             "socket": slot + 1,
             "connected": slot in connected_indices,
-            "subscribed": len(selected[slot*50:(slot+1)*50]),
+            "subscribed": len(by_slot[slot]),
             "with_recent_pairs_60s": sum(
                 receipts[row["identity"]]["pair_age_seconds"] is not None
                 and receipts[row["identity"]]["pair_age_seconds"] <= 60
-                for row in selected[slot*50:(slot+1)*50]),
+                for row in by_slot[slot]),
             "with_recent_bids_60s": sum(
                 receipts[row["identity"]]["bid_age_seconds"] is not None
                 and receipts[row["identity"]]["bid_age_seconds"] <= 60
-                for row in selected[slot*50:(slot+1)*50]),
+                for row in by_slot[slot]),
             "with_recent_asks_60s": sum(
                 receipts[row["identity"]]["ask_age_seconds"] is not None
                 and receipts[row["identity"]]["ask_age_seconds"] <= 60
-                for row in selected[slot*50:(slot+1)*50]),
-        } for slot in range((len(selected)+49)//50)]
+                for row in by_slot[slot]),
+        } for slot in by_slot]
         state["contract_receipts"] = receipts
         # Actual saved evidence is separate from the requested cadence.
         # A fast-lane label never implies the provider supplied a fresh book.
@@ -264,7 +278,7 @@ def status() -> dict:
                 age = (now-datetime.fromisoformat(info["received_utc"])).total_seconds()
             except (KeyError, TypeError, ValueError):
                 return False
-            return (market_open and state.get("connected", False)
+            return (market_open and contract_connected(r["identity"])
                     and 0 <= age <= 5
                     and info.get("requested_sample_seconds") == wide_policy.EXECUTION_FAST_SECONDS
                     and info.get("execution_fast_depth") is True)

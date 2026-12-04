@@ -24,8 +24,8 @@ from . import banknifty_constituents as bank_constituents
 IST=ZoneInfo("Asia/Kolkata")
 DEFAULT={"enabled":False,"index":True,"constituents":True,"options":True,"bank_panel":False,
          "index_days":365,"constituent_days":240,"option_days":365,"wings":3}
-VERSION="automatic_market_library_v8"
-SCHEDULE_VERSION=8
+VERSION="automatic_market_library_v9"
+SCHEDULE_VERSION=9
 INDEX_IDENTITIES=("INDEX:BANKNIFTY","INDEX:NIFTY50")
 MAX_INDEX_WINDOWS=5
 MAX_OPTION_REQUESTS=440
@@ -39,6 +39,7 @@ REPAIR_COOLDOWN=timedelta(days=7)
 RETRY=timedelta(minutes=5)
 RATE_LIMIT_RETRY=timedelta(minutes=15)
 PRODUCTIVE_RETRY=timedelta(seconds=30)
+IDLE_SCAN_RETRY=timedelta(minutes=30)
 PRESSURE_RETRY=timedelta(minutes=2)
 CONNECTION_RETRY_MINUTES=(2,4,8,16,30)
 CHECKED_RETRY=timedelta(hours=24)
@@ -312,6 +313,19 @@ def _next_schedule(report):
         return RETRY,"source_blocked_or_paused"
     if any(index_error(v) for v in index) or any(equity_error(v) for v in equity) or option_error or option.get("unreadable_receipts_encountered",0):
         return RETRY,"source_error_backoff"
+    # A complete audit may truthfully be partial because a provider gap is
+    # cooling down, a session is not documented, or daily data awaits
+    # publication. Do not reread the same completed batches every five
+    # minutes when all authorized lanes explicitly report zero eligible work.
+    # Unknown counters, source errors and actual productive work keep their
+    # existing faster retry policies. New target/configuration/manual wakes
+    # remain independent of this bounded idle schedule.
+    if (report.get("work_scan_complete") is True and
+        all(v.get("has_actionable_windows") is False for v in index) and
+        all(v.get("batch_status")=="completed" and
+            v.get("retryable_member_session_gaps")==0 for v in equity) and
+        ("options" not in sources or option.get("unattempted_requests")==0)):
+        return IDLE_SCAN_RETRY,"no_actionable_repairs"
     return RETRY,"no_more_immediately_actionable_work"
 
 
@@ -344,7 +358,7 @@ def status():
             "limits":{"option_requests_per_pass":MAX_OPTION_REQUESTS,"equity_repairs_per_instrument":MAX_EQUITY_REPAIRS,
                       "live_option_requests_per_pass":LIVE_OPTION_REQUESTS,"live_equity_repairs_per_instrument":LIVE_EQUITY_REPAIRS,
                       "live_index_windows_per_instrument":LIVE_INDEX_WINDOWS,
-                      "productive_retry_seconds":int(PRODUCTIVE_RETRY.total_seconds()),"live_pressure_retry_seconds":int(PRESSURE_RETRY.total_seconds()),"normal_retry_seconds":int(RETRY.total_seconds()),"rate_limit_retry_seconds":int(RATE_LIMIT_RETRY.total_seconds())},
+                      "productive_retry_seconds":int(PRODUCTIVE_RETRY.total_seconds()),"live_pressure_retry_seconds":int(PRESSURE_RETRY.total_seconds()),"normal_retry_seconds":int(RETRY.total_seconds()),"idle_scan_retry_seconds":int(IDLE_SCAN_RETRY.total_seconds()),"rate_limit_retry_seconds":int(RATE_LIMIT_RETRY.total_seconds())},
             "historical_request_budget":history_budget.BUDGET.snapshot(),
             "note":"Runs while the backend is open, including during Indian market hours with smaller batches and live-recorder pressure checks. In-flight requests may finish before a pause. Verified request coverage is not proof of every minute. Global feeds, approved report deliveries and live capture retain their own source permissions. Historical missed ticks/books, unknown membership, unavailable provider history and missing dated weights cannot be fabricated."}
 
@@ -493,7 +507,9 @@ def _index_pass(cfg,state,now,stop,progress,should_stop):
         uncovered=mp.missing_windows(start,stop,final["coverage"])
         uncovered=[(a,b) for a,b in uncovered if any((a+timedelta(days=i)).weekday()<5 for i in range((b-a).days))]
         missing_observed=sum(not final["days"].get(d) for d in missing)
-        result[identity]={"state":"partial" if provider_rate_limited or errors or uncovered or partial or missing_observed or special_review or final["rejected_receipts"] or final["omitted_receipts"] else "checked",
+        remaining,_=_index_plan(final,other,start,stop,identity,state,_now(),limit=1)
+        result[identity]={"has_actionable_windows":bool(remaining),
+                          "state":"partial" if provider_rate_limited or errors or uncovered or partial or missing_observed or special_review or final["rejected_receipts"] or final["omitted_receipts"] else "checked",
                           "complete_observed_sessions":complete,"partial_observed_sessions":partial,
                           "special_sessions":special,"special_session_review_required":special_review,
                           "uncovered_request_windows":len(uncovered),"missing_other_index_observed_sessions":missing_observed,
@@ -970,6 +986,10 @@ def run(*,progress=None,now=None):
         states=[v["state"] for k,v in report["sources"].items() if k!="index"]
         states.extend(v["state"] for v in report["sources"].get("index",{}).values())
         report["state"]="paused" if should_stop() else "partial" if not states or any(x!="checked" for x in states) else "checked"
+        report["work_scan_complete"]=(report["state"] in ("checked","partial") and
+            (not cfg["index"] or set(report["sources"].get("index",{}))==set(INDEX_IDENTITIES)) and
+            all(not cfg[lane] or lane in report["sources"]
+                for lane in ("constituents","bank_panel","options")))
         if report["state"]=="paused":
             report["pause_reason"]=pause[0] or "maintenance_paused"
             report["reason"]=report["pause_reason"]

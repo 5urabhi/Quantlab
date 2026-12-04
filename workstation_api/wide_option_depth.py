@@ -11,9 +11,9 @@ received books are stored at bounded rates in the one shared market library.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from queue import Empty, Full, Queue
-from threading import Event, RLock, Thread
+from threading import Event, RLock
 import json
 import math
 import os
@@ -21,6 +21,12 @@ import time
 
 from . import auto_option_depth as auto
 from . import market_depth, option_chain_live
+from .depth_socket_pool import SocketPool
+from uuid import uuid4
+import logging
+
+LOG = logging.getLogger('quantlab.depth.slots')
+LEDGER_LOCK = RLock()
 
 MODE = "atm_contracts_100_each"
 CONTRACTS_PER_WING = 100
@@ -526,6 +532,13 @@ def _record_original_pairs(index: int, books: list[tuple[dict, dict]],
         socket_times[str(index)] = stamp
 
 
+def _group_expiry_cutoff(group):
+    """Earliest exact index-expiry cutoff, independent of segment close."""
+    expiries = {date.fromisoformat(row["expiry"]) for row in group}
+    return min(datetime.combine(day, auto.sessions.index_expiry_close(day), auto.IST)
+               for day in expiries)
+
+
 def _stalled_socket(now: float, last_original_pair: float, timeout: int = 120) -> bool:
     """Reconnect a socket with no original book pairs, even if peers are busy."""
     return now - last_original_pair > timeout
@@ -557,7 +570,8 @@ def subscription(group: list[dict]) -> dict:
 def _read_socket(index: int, group: list[dict], url: str,
                  stop: Event, abort: Event, inbox: Queue,
                  connected: set[int], connected_lock: RLock,
-                 sample_seconds: int, research=None, research_epoch=None) -> None:
+                 sample_seconds: int, research=None, research_epoch=None, on_event=None,
+                 connection_id=None) -> None:
     """Read one WebSocket, pair original book halves, enqueue sampled pairs.
 
     DB writes are performed exclusively by the coordinator to prevent four
@@ -568,10 +582,19 @@ def _read_socket(index: int, group: list[dict], url: str,
     pending: dict = {}
     last_emitted: dict[str, float] = {}
     last_pair = time.monotonic()
+    first_pair = True
+    failure = None
+    cutoff = _group_expiry_cutoff(group)
     try:
+        if stop.is_set() or abort.is_set() or auto._now() >= cutoff:
+            return
         with connect(url, open_timeout=12, close_timeout=3,
                      max_size=SOCKET_RECV_LIMIT) as socket:
+            if stop.is_set() or abort.is_set() or auto._now() >= cutoff:
+                return
             socket.send(json.dumps(subscription(group)))
+            if on_event:
+                on_event('subscription_sent')
             with connected_lock:
                 connected.add(index)
                 auto._status_update(sockets_connected=len(connected),
@@ -589,6 +612,8 @@ def _read_socket(index: int, group: list[dict], url: str,
                 if not isinstance(raw, bytes):
                     continue
                 now = auto._now()
+                if now >= cutoff:
+                    break  # No original continuous-session books after exact expiry.
                 side_observations: dict[str, set[str]] = {}
                 diagnostics: dict[str, int] = {}
                 books = auto._paired_books(
@@ -616,8 +641,17 @@ def _read_socket(index: int, group: list[dict], url: str,
                     continue
                 last_pair = time.monotonic()
                 _record_original_pairs(index, books, now)
+                if first_pair:
+                    first_pair = False
+                    if on_event:
+                        on_event("first_valid_pair")
                 stamp = time.monotonic()
                 for book, candidate in books:
+                    if connection_id is not None:
+                        # Local capture provenance; original packet hashes
+                        # and provider prices are unchanged.
+                        book = {**book, "capture_connection_id": connection_id,
+                                "capture_socket": index + 1}
                     if research is not None and research_epoch is not None:
                         research.offer(research_epoch,book,candidate,received_ns)
                     interval = _sample_interval(candidate, sample_seconds)
@@ -634,6 +668,7 @@ def _read_socket(index: int, group: list[dict], url: str,
                                 auto.STATE.get("dropped_depth_samples", 0) + 1)
     except Exception as exc:
         # The WebSocket URL contains an access token: never log exception text.
+        failure = type(exc).__name__
         if not stop.is_set() and auto._market_open():
             auto._status_update(last_error="Dhan 20-level socket " +
                                 str(index + 1) + " interrupted (" +
@@ -641,11 +676,89 @@ def _read_socket(index: int, group: list[dict], url: str,
                                 state="connection_or_source_error")
             abort.set()
     finally:
+        with auto.LOCK:
+            for row in group:
+                identity = row["identity"]
+                auto.STATE.get("observed_by_contract", {}).pop(identity, None)
+                auto.STATE.get("observed_sides_by_contract", {}).pop(identity, None)
+            auto.STATE.get("socket_last_paired_utc", {}).pop(str(index), None)
         with connected_lock:
             connected.discard(index)
             auto._status_update(sockets_connected=len(connected),
                                 connected_socket_indices=sorted(connected),
                                 connected=bool(connected))
+        if on_event:
+            on_event("ended", failure or ("retired" if stop.is_set() else
+                     "contract_cutoff" if auto._now() >= cutoff else "market_closed"))
+
+
+def _socket_event(session_id, index, epoch, group, event, reason=None):
+    """Persist local connection boundaries, not fabricated market gaps."""
+    stamp = auto._now()
+    entry = {"version": 1, "session_id": session_id, "socket": index + 1,
+             "connection_id": epoch, "at_utc": stamp.isoformat(), "event": event,
+             "reason": reason, "identities": [r["identity"] for r in group]}
+    try:
+        path = auto._root() / ("depth_socket_events_" +
+                              stamp.astimezone(auto.IST).strftime("%Y%m%d") + ".jsonl")
+        with LEDGER_LOCK:
+            if not auto.recorder_storage.allow("auto_depth"):
+                raise OSError("Storage reserve")
+            if path.is_symlink():
+                raise OSError("Unsafe event path")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, separators=(",", ":")) + "\n")
+    except (OSError, ValueError, RuntimeError):
+        auto._status_update(socket_event_ledger_error=True)
+    with auto.LOCK:
+        events = dict(auto.STATE.get("socket_last_events", {}))
+        events[str(index)] = entry
+        auto.STATE["socket_last_events"] = events
+    LOG.info("Depth slot=%s event=%s reason=%s contracts=%s", index+1,
+             event, reason, len(group))
+
+
+def _slot_reader(index, group, retire, cohort, *, url, session_id, inbox,
+                 connected, connected_lock, sample_seconds, research):
+    """Reconnect only this socket. Each attempt has a distinct research epoch."""
+    failures = 0
+    cutoff = _group_expiry_cutoff(group)
+    while not retire.is_set() and auto._market_open() and auto._now() < cutoff:
+        attempt = Event()
+        epoch = uuid4().hex
+        research_epoch = research.begin_connection(cohort) if research is not None else None
+        started = time.monotonic()
+        def event(name, reason=None):
+            _socket_event(session_id, index, epoch, group, name, reason)
+        event("attempt")
+        _read_socket(index, group, url, retire, attempt, inbox, connected,
+                     connected_lock, sample_seconds, research, research_epoch,
+                     on_event=event, connection_id=epoch)
+        if retire.is_set() or not auto._market_open() or auto._now() >= cutoff:
+            return
+        failures = 1 if time.monotonic()-started >= 60 else min(5, failures+1)
+        delay = min(auto.MAX_RECONNECT_DELAY_SECONDS, 2**failures)
+        with auto.LOCK:
+            counts = dict(auto.STATE.get("socket_reconnect_counts", {}))
+            counts[str(index)] = counts.get(str(index), 0) + 1
+            auto.STATE["socket_reconnect_counts"] = counts
+        retire.wait(delay)
+
+
+def _publish_selection(session_id, pool, *, changed=True):
+    selected = [row for group in pool.groups for row in group]
+    if changed:
+        auto._selection_receipt(session_id, selected)
+    active = {r["identity"] for r in selected}
+    with auto.LOCK:
+        auto.STATE["contracts"] = [dict(row) for row in selected]
+        for name in ("observed_by_contract", "observed_sides_by_contract", "latest"):
+            auto.STATE[name] = {k:v for k,v in auto.STATE.get(name, {}).items() if k in active}
+        auto.STATE["sockets_requested"] = sum(bool(g) for g in pool.groups)
+        if changed:
+            auto.STATE["selection_events"] += 1
+    return selected
 
 
 def _select(cfg: dict, previous_ids=(), rotation_step: int = 0,
@@ -729,7 +842,6 @@ def _run(stop: Event, research=None) -> None:
     daily_saved = 0
     rotation_step = 0
     next_rotation_due = 0.
-    from uuid import uuid4
     while not stop.is_set():
         cfg = auto._config()
         if not cfg["enabled"] or cfg.get("selection_mode") != MODE:
@@ -754,7 +866,9 @@ def _run(stop: Event, research=None) -> None:
                 contracts_above=0, contracts_below=0, last_error=None,
                 observed_by_contract={}, socket_last_paired_utc={},
                 observed_sides_by_contract={}, depth_parser_diagnostics={},
-                connected_socket_indices=[],
+                connected_socket_indices=[], socket_last_events={},
+                socket_reconnect_counts={}, socket_event_ledger_error=False,
+                last_packet_utc=None,
                 source_pairs_above=0, source_pairs_below=0,
                 missing_ltp_selected=0, boundary_escape_events=0,
                 last_boundary_escape_utc=None, coverage_gap_warning=None)
@@ -774,55 +888,39 @@ def _run(stop: Event, research=None) -> None:
                                         "near BANKNIFTY ATM; retrying."))
                 stop.wait(30)
                 continue
-            groups = socket_groups(selected)
-            auto._selection_receipt(session_id, selected)
-            previous = selected
-            with auto.LOCK:
-                auto.STATE["contracts"] = selected
-                # Prune old expiry/strike identities after an ATM rollover.
-                active = {c["identity"] for c in selected}
-                auto.STATE["observed_by_contract"] = {
-                    key: value for key, value in
-                    auto.STATE.get("observed_by_contract", {}).items()
-                    if key in active}
-                auto.STATE["observed_sides_by_contract"] = {
-                    key: value for key, value in
-                    auto.STATE.get("observed_sides_by_contract", {}).items()
-                    if key in active}
-                auto.STATE["selection_events"] += 1
-                auto.STATE["last_error"] = None
-                auto.STATE["sockets_requested"] = len(groups)
             token, client = option_chain_live._credentials()
             url = market_depth._live_endpoint(20, client, token)
-            abort = Event()
             inbox: Queue = Queue(maxsize=QUEUE_MAX)
             connected: set[int] = set()
             connected_lock = RLock()
-            research_epoch=research.begin_connection(selected) if research is not None else None
-            workers = [
-                Thread(target=_read_socket,
-                       args=(i, group, url, stop, abort, inbox, connected,
-                             connected_lock, cfg["sample_seconds"], research, research_epoch),
-                       daemon=True, name="quantlab-banknifty-depth-" + str(i))
-                for i, group in enumerate(groups)]
-            for worker in workers:
-                worker.start()
+            def read_slot(index, group, retire, cohort):
+                _slot_reader(index, group, retire, cohort, url=url,
+                    session_id=session_id, inbox=inbox, connected=connected,
+                    connected_lock=connected_lock, sample_seconds=cfg["sample_seconds"],
+                    research=research)
+            pool = SocketPool(read_slot)
+            pool.update(selected)
+            selected = _publish_selection(session_id, pool)
+            previous = selected
             started = time.monotonic()
             next_refresh = started + auto.CHAIN_REFRESH_SECONDS
             if not next_rotation_due:
                 next_rotation_due = started + ROTATION_SECONDS
             last_seen = started
             try:
-                while not stop.is_set() and not abort.is_set() and auto._market_open():
+                while not stop.is_set() and auto._market_open():
                     if not auto.recorder_storage.allow("auto_depth"):
                         auto._status_update(state="storage_paused_disk_reserve")
                         break
                     if os.getenv("DHAN_ACCESS_TOKEN", "").strip() != token:
                         break  # Reconnect using explicitly renewed Dhan credentials.
                     tick = time.monotonic()
-                    if (tick >= next_refresh or tick >= next_rotation_due
-                            or auto._config() != cfg):
-                        updated_cfg = auto._config()
+                    updated_cfg = auto._config()
+                    if updated_cfg != cfg:
+                        break  # Explicit settings change requires a new policy instance.
+                    pool.advance()
+                    if not pool.retiring and (tick >= next_refresh or tick >= next_rotation_due
+                            or (selected and auto._now() >= _group_expiry_cutoff(selected))):
                         rotate = tick >= next_rotation_due
                         requested_step = rotation_step + int(rotate)
                         updated = _select(updated_cfg,
@@ -846,12 +944,18 @@ def _run(stop: Event, research=None) -> None:
                                     "the preceding 20-level subscribed strike range. "
                                     "Recenter requested; missing historic books "
                                     "are not recoverable from REST chain quotes."))
-                        if ([c["identity"] for c in updated] !=
-                            [c["identity"] for c in selected] or updated_cfg != cfg):
-                            previous = selected
-                            break  # Reopen 4 bounded sockets for verified new IDs.
-                        for old, newer in zip(selected, updated):
-                            old.update(newer)
+                        changed_slots = pool.update(updated)
+                        # Do not reuse receipt freshness from a retired
+                        # subscription, even before the reader exits.
+                        with auto.LOCK:
+                            for row in selected:
+                                if row["socket_index"] in changed_slots:
+                                    ident = row["identity"]
+                                    auto.STATE.get("observed_by_contract", {}).pop(ident, None)
+                                    auto.STATE.get("observed_sides_by_contract", {}).pop(ident, None)
+                        selected = _publish_selection(session_id, pool, changed=bool(changed_slots))
+                        previous = selected
+                        pool.advance()
                         next_refresh = time.monotonic() + auto.CHAIN_REFRESH_SECONDS
                     try:
                         book, candidate = inbox.get(timeout=1)
@@ -871,6 +975,10 @@ def _run(stop: Event, research=None) -> None:
                         daily_saved += 1
                         with auto.LOCK:
                             auto.STATE["snapshots_saved"] += 1
+                            # Retiring workers may have queued an original book.
+                            # Archive it, but never present it as current selection.
+                            if candidate["identity"] not in {r["identity"] for r in selected}:
+                                continue
                             auto.STATE["latest"][candidate["identity"]] = {
                                 **feature,
                                 "best_bid": book["bid"][0]["price"],
@@ -880,20 +988,23 @@ def _run(stop: Event, research=None) -> None:
                                 "source": "original_dhan_twentydepth",
                             }
                             auto.STATE["state"] = "recording_original_depth"
-                            auto.STATE["last_error"] = None
+                            if len(connected) == sum(bool(g) for g in pool.groups):
+                                auto.STATE["last_error"] = None
             finally:
-                source_interrupted = abort.is_set()
-                abort.set()
-                for worker in workers:
-                    worker.join(timeout=4)
+                pool.close()
+                # Preserve an explicit accounting gap for any samples still
+                # queued when a full policy/session shutdown interrupts the writer.
+                # Ordinary rotations do not abandon the shared inbox.
+                abandoned = inbox.qsize()
+                if abandoned:
+                    with auto.LOCK:
+                        auto.STATE["dropped_depth_samples"] = (
+                            auto.STATE.get("dropped_depth_samples", 0) + abandoned)
+                    auto.recorder_storage.failure("auto_depth",
+                        "depth_queue_abandoned_on_policy_stop", dropped=abandoned)
                 auto._status_update(connected=False, sockets_connected=0,
                                     connected_socket_indices=[])
-            if source_interrupted and not stop.is_set() and auto._market_open():
-                failures += 1
-                stop.wait(min(auto.MAX_RECONNECT_DELAY_SECONDS,
-                              3 * (2 ** min(failures, 4))))
-            else:
-                failures = 0
+            failures = 0
         except Exception as exc:
             failures += 1
             auto._status_update(
