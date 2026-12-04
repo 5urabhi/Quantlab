@@ -11,7 +11,7 @@ received books are stored at bounded rates in the one shared market library.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from queue import Empty, Full, Queue
 from threading import Event, RLock
 import json
@@ -532,6 +532,13 @@ def _record_original_pairs(index: int, books: list[tuple[dict, dict]],
         socket_times[str(index)] = stamp
 
 
+def _group_expiry_cutoff(group):
+    """Earliest exact index-expiry cutoff, independent of segment close."""
+    expiries = {date.fromisoformat(row["expiry"]) for row in group}
+    return min(datetime.combine(day, auto.sessions.index_expiry_close(day), auto.IST)
+               for day in expiries)
+
+
 def _stalled_socket(now: float, last_original_pair: float, timeout: int = 120) -> bool:
     """Reconnect a socket with no original book pairs, even if peers are busy."""
     return now - last_original_pair > timeout
@@ -563,7 +570,8 @@ def subscription(group: list[dict]) -> dict:
 def _read_socket(index: int, group: list[dict], url: str,
                  stop: Event, abort: Event, inbox: Queue,
                  connected: set[int], connected_lock: RLock,
-                 sample_seconds: int, research=None, research_epoch=None, on_event=None) -> None:
+                 sample_seconds: int, research=None, research_epoch=None, on_event=None,
+                 connection_id=None) -> None:
     """Read one WebSocket, pair original book halves, enqueue sampled pairs.
 
     DB writes are performed exclusively by the coordinator to prevent four
@@ -576,12 +584,13 @@ def _read_socket(index: int, group: list[dict], url: str,
     last_pair = time.monotonic()
     first_pair = True
     failure = None
+    cutoff = _group_expiry_cutoff(group)
     try:
-        if stop.is_set() or abort.is_set():
+        if stop.is_set() or abort.is_set() or auto._now() >= cutoff:
             return
         with connect(url, open_timeout=12, close_timeout=3,
                      max_size=SOCKET_RECV_LIMIT) as socket:
-            if stop.is_set() or abort.is_set():
+            if stop.is_set() or abort.is_set() or auto._now() >= cutoff:
                 return
             socket.send(json.dumps(subscription(group)))
             if on_event:
@@ -603,6 +612,8 @@ def _read_socket(index: int, group: list[dict], url: str,
                 if not isinstance(raw, bytes):
                     continue
                 now = auto._now()
+                if now >= cutoff:
+                    break  # No original continuous-session books after exact expiry.
                 side_observations: dict[str, set[str]] = {}
                 diagnostics: dict[str, int] = {}
                 books = auto._paired_books(
@@ -636,6 +647,11 @@ def _read_socket(index: int, group: list[dict], url: str,
                         on_event("first_valid_pair")
                 stamp = time.monotonic()
                 for book, candidate in books:
+                    if connection_id is not None:
+                        # Local capture provenance; original packet hashes
+                        # and provider prices are unchanged.
+                        book = {**book, "capture_connection_id": connection_id,
+                                "capture_socket": index + 1}
                     if research is not None and research_epoch is not None:
                         research.offer(research_epoch,book,candidate,received_ns)
                     interval = _sample_interval(candidate, sample_seconds)
@@ -672,7 +688,8 @@ def _read_socket(index: int, group: list[dict], url: str,
                                 connected_socket_indices=sorted(connected),
                                 connected=bool(connected))
         if on_event:
-            on_event("ended", failure or ("retired" if stop.is_set() else "market_closed"))
+            on_event("ended", failure or ("retired" if stop.is_set() else
+                     "contract_cutoff" if auto._now() >= cutoff else "market_closed"))
 
 
 def _socket_event(session_id, index, epoch, group, event, reason=None):
@@ -706,7 +723,8 @@ def _slot_reader(index, group, retire, cohort, *, url, session_id, inbox,
                  connected, connected_lock, sample_seconds, research):
     """Reconnect only this socket. Each attempt has a distinct research epoch."""
     failures = 0
-    while not retire.is_set() and auto._market_open():
+    cutoff = _group_expiry_cutoff(group)
+    while not retire.is_set() and auto._market_open() and auto._now() < cutoff:
         attempt = Event()
         epoch = uuid4().hex
         research_epoch = research.begin_connection(cohort) if research is not None else None
@@ -716,8 +734,8 @@ def _slot_reader(index, group, retire, cohort, *, url, session_id, inbox,
         event("attempt")
         _read_socket(index, group, url, retire, attempt, inbox, connected,
                      connected_lock, sample_seconds, research, research_epoch,
-                     on_event=event)
-        if retire.is_set() or not auto._market_open():
+                     on_event=event, connection_id=epoch)
+        if retire.is_set() or not auto._market_open() or auto._now() >= cutoff:
             return
         failures = 1 if time.monotonic()-started >= 60 else min(5, failures+1)
         delay = min(auto.MAX_RECONNECT_DELAY_SECONDS, 2**failures)
@@ -901,7 +919,8 @@ def _run(stop: Event, research=None) -> None:
                     if updated_cfg != cfg:
                         break  # Explicit settings change requires a new policy instance.
                     pool.advance()
-                    if not pool.retiring and (tick >= next_refresh or tick >= next_rotation_due):
+                    if not pool.retiring and (tick >= next_refresh or tick >= next_rotation_due
+                            or (selected and auto._now() >= _group_expiry_cutoff(selected))):
                         rotate = tick >= next_rotation_due
                         requested_step = rotation_step + int(rotate)
                         updated = _select(updated_cfg,
