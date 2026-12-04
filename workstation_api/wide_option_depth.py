@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from queue import Empty, Full, Queue
-from threading import Event, RLock, Thread
+from threading import Event, RLock
 import json
 import math
 import os
@@ -734,7 +734,7 @@ def _publish_selection(session_id, pool, *, changed=True):
         auto._selection_receipt(session_id, selected)
     active = {r["identity"] for r in selected}
     with auto.LOCK:
-        auto.STATE["contracts"] = selected
+        auto.STATE["contracts"] = [dict(row) for row in selected]
         for name in ("observed_by_contract", "observed_sides_by_contract", "latest"):
             auto.STATE[name] = {k:v for k,v in auto.STATE.get(name, {}).items() if k in active}
         auto.STATE["sockets_requested"] = sum(bool(g) for g in pool.groups)
@@ -891,7 +891,6 @@ def _run(stop: Event, research=None) -> None:
             last_seen = started
             try:
                 while not stop.is_set() and auto._market_open():
-                    pool.advance()
                     if not auto.recorder_storage.allow("auto_depth"):
                         auto._status_update(state="storage_paused_disk_reserve")
                         break
@@ -901,6 +900,7 @@ def _run(stop: Event, research=None) -> None:
                     updated_cfg = auto._config()
                     if updated_cfg != cfg:
                         break  # Explicit settings change requires a new policy instance.
+                    pool.advance()
                     if not pool.retiring and (tick >= next_refresh or tick >= next_rotation_due):
                         rotate = tick >= next_rotation_due
                         requested_step = rotation_step + int(rotate)
@@ -926,6 +926,14 @@ def _run(stop: Event, research=None) -> None:
                                     "Recenter requested; missing historic books "
                                     "are not recoverable from REST chain quotes."))
                         changed_slots = pool.update(updated)
+                        # Do not reuse receipt freshness from a retired
+                        # subscription, even before the reader exits.
+                        with auto.LOCK:
+                            for row in selected:
+                                if row["socket_index"] in changed_slots:
+                                    ident = row["identity"]
+                                    auto.STATE.get("observed_by_contract", {}).pop(ident, None)
+                                    auto.STATE.get("observed_sides_by_contract", {}).pop(ident, None)
                         selected = _publish_selection(session_id, pool, changed=bool(changed_slots))
                         previous = selected
                         pool.advance()
@@ -965,6 +973,16 @@ def _run(stop: Event, research=None) -> None:
                                 auto.STATE["last_error"] = None
             finally:
                 pool.close()
+                # Preserve an explicit accounting gap for any samples still
+                # queued when a full policy/session shutdown interrupts the writer.
+                # Ordinary rotations do not abandon the shared inbox.
+                abandoned = inbox.qsize()
+                if abandoned:
+                    with auto.LOCK:
+                        auto.STATE["dropped_depth_samples"] = (
+                            auto.STATE.get("dropped_depth_samples", 0) + abandoned)
+                    auto.recorder_storage.failure("auto_depth",
+                        "depth_queue_abandoned_on_policy_stop", dropped=abandoned)
                 auto._status_update(connected=False, sockets_connected=0,
                                     connected_socket_indices=[])
             failures = 0
