@@ -183,6 +183,13 @@ class WideDepthContractsTests(TestCase):
         self.assertEqual(counts["source_pairs_below"], 50)
         self.assertIn("45/50 strike pairs verified", counts["rejection_explanations"]["above"])
 
+    def test_exact_index_expiry_cutoff_december_revision(self):
+        old=wide._group_expiry_cutoff([{"expiry":"2026-12-04"}])
+        new=wide._group_expiry_cutoff([{"expiry":"2026-12-29"}])
+        self.assertEqual(old.astimezone(auto.IST).strftime("%H:%M"),"15:40")
+        self.assertEqual(new.astimezone(auto.IST).strftime("%H:%M"),"15:30")
+        self.assertEqual(wide._group_expiry_cutoff([{"expiry":"2027-01-25"},{"expiry":"2026-12-29"}]),new)
+
     def test_disconnected_slot_cannot_inherit_other_socket_freshness(self):
         now = datetime(2026, 12, 3, 5, 30, tzinfo=timezone.utc)
         selected = wide.select_full_chain_rotation(chain_fixture(above=2,below=2),auto.DEFAULTS)
