@@ -6,7 +6,7 @@ certificates. Never extend the original pinned archive's coverage field.
 One serialized maintenance writer; no official exchange report claims.
 """
 from collections import defaultdict
-from datetime import date,timedelta
+from datetime import date,datetime,time,timedelta
 from . import (data_maintenance as dm, banknifty_forecast_features as features,
                dhan_workspace as dw, dhan_checkpoint as checkpoint,
                historical_alpha as ha, intraday_parquet as pq,
@@ -15,6 +15,7 @@ from . import (data_maintenance as dm, banknifty_forecast_features as features,
 
 DAILY_LOOKBACK=45
 MAX_ATTEMPTS=24
+DAILY_PUBLICATION_HOUR=2  # Conservative local policy, not a Dhan SLA.
 
 
 def session_plan(index_days,membership,start,stop,pinned_stop,daily_start):
@@ -57,17 +58,48 @@ def daily_evidence(row,days):
     return {d.date().isoformat() for d in bars.index}
 
 
+def daily_publication_due(day,now):
+    # A same-day daily request has a future exclusive end date, and the
+    # finalized EOD series may not be published until around midnight.
+    # Intraday candle recovery is completely independent of this guard.
+    earliest=datetime.combine(date.fromisoformat(day)+timedelta(days=1),
+                              time(DAILY_PUBLICATION_HOUR),tzinfo=dm.IST)
+    return now>=earliest
+
+
+def daily_attempt_allowed(state,identity,day,now):
+    if not daily_publication_due(day,now):
+        return False
+    key="daily:"+identity+"|"+day
+    attempts=state.get("repairs",{})
+    if dm._attempt_allowed(attempts,key,now):
+        return True
+    # One migration opportunity for an old same-session attempt which
+    # consumed a seven-day retry marker before finalized data was available.
+    # Once actually attempted again, the marker moves forward normally.
+    try:
+        prior=datetime.fromisoformat(attempts[key]).astimezone(dm.IST)
+        return prior.date()==date.fromisoformat(day)
+    except (KeyError,ValueError,TypeError):
+        return False
+
+
 def attempt(identity,day,interval,state,progress,should_stop):
     # Exact selected window: no requests for undocumented dates. The
     # explicit repair bypasses a previously checked but incomplete window.
     stop=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
     key=("daily:" if interval is None else "")+identity+"|"+day
     if should_stop():return {"status":"paused"},False
+    if interval is None and not daily_attempt_allowed(state,identity,day,dm._now()):
+        return {"status":"deferred_daily_publication_or_cooldown"},False
     batch=dw.create_batch("selected",[identity],[],day,stop,interval,False,False,False)
     raw=dw._load_batch(batch["id"]);raw["maintenance_owned"]=True;dw._save_batch(raw)
     marked=[]
     def on_request(*_):
-        if not dm._attempt_allowed(state.get("repairs",{}),key,dm._now()):
+        now=dm._now()
+        allowed=(daily_attempt_allowed(state,identity,day,now) if interval is None else
+                 dm._attempt_allowed(state.get("repairs",{}),key,now))
+        if not allowed:
             raise InterruptedError("Shared repair cooldown")
         dm._mark(state,key,dm._now());marked.append(True)
     result=dw.run_batch(batch["id"],cancel_event=dm._Stop(should_stop,progress),
@@ -105,6 +137,8 @@ def run(cfg,state,now,stop,pinned_end,*,progress,should_stop):
             "minute_missing_before":0,"daily_missing_before":0,"recovered_daily":0,"recovered_minute":0,
             "unverified_sources":{},"repaired_sessions":[],"provider_rate_limited":False,
             "daily_deferred_market_priority":not offhours,
+            "daily_deferred_publication_sessions":0,
+            "daily_publication_not_before_ist":"02:00 following calendar day",
             "official_exchange_close_verified":False}
     remaining=MAX_ATTEMPTS if offhours else dm.LIVE_EQUITY_REPAIRS
     for interval,scope in ((1,minute),(None,daily)):
@@ -118,7 +152,8 @@ def run(cfg,state,now,stop,pinned_end,*,progress,should_stop):
             try:
                 if interval is None:
                     seen=daily_evidence(row,days);missing=[d for d in days if d not in seen]
-                    eligible=[d for d in missing if dm._attempt_allowed(state.get("repairs",{}),"daily:"+identity+"|"+d,now)]
+                    report["daily_deferred_publication_sessions"]+=sum(not daily_publication_due(d,now) for d in missing)
+                    eligible=[d for d in missing if daily_attempt_allowed(state,identity,d,now)]
                 else:
                     bars=minute_evidence(identity,days,budget)
                     evidence,eligible=dm._bank_minute_evidence(days,bars,identity,state,now,symbol=row["symbol"])
