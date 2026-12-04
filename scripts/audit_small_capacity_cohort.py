@@ -15,7 +15,8 @@ from statistics import mean
 import uuid
 
 from scripts import study_small_capacity_signals as s
-from scripts.benchmark_small_capacity import ROOT, valid_price
+from scripts.benchmark_small_capacity import ROOT, valid_price, window_fingerprint
+from hashlib import sha256
 
 MIN_FRACTION = .90
 MIN_NAMES = 10
@@ -64,18 +65,37 @@ def compact(studies):
                   for name,r in results.items()} for part,results in studies.items()}
 
 
+def compare_revision(old, meta):
+    """Compare verified inputs. Legacy whole-file drift has unknown scope."""
+    if meta.get("state")!="verified":
+        return "unverified"
+    previous=old.get("window_fingerprint_v1")
+    current=meta.get("window_fingerprint_v1")
+    if previous is not None and previous!=current:
+        return "window_changed"
+    if old.get("sha256")==meta.get("sha256"):
+        return "whole_file_unchanged"
+    if previous is not None and previous==current:
+        return "window_unchanged"
+    return "legacy_window_unknown"
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reference",type=Path,required=True,
                    help="Original small-capacity benchmark report, not the signal-study report")
+    p.add_argument("--rebaseline",action="store_true",
+                   help="Recompute a separate retrospective study on the same dates and identities, accepting explicitly changed verified inputs")
     a=p.parse_args()
-    ref=json.loads(a.reference.read_text())
+    ref_bytes=a.reference.read_bytes()
+    ref=json.loads(ref_bytes)
     if ref.get("version")!=1 or ref.get("broker_orders_enabled") is not False or "source_evidence" not in ref:
         p.error("Expected original read-only small-capacity benchmark v1")
     start,end=map(date.fromisoformat,(ref["start"],ref["end_exclusive"]))
     if not 1<=(end-start).days<=365:
         p.error("Reference interval outside bound")
-    dates={k:ref[k+"_dates"] for k in ("earlier","later")}
+    dates=(ref["dates"] if ref.get("reference_kind")=="cohort_audit" else
+           {k:ref[k+"_dates"] for k in ("earlier","later")})
     if (any(not days or days!=sorted(set(days)) for days in dates.values())
             or set(dates["earlier"]) & set(dates["later"])
             or dates["earlier"][-1]>=dates["later"][0]
@@ -84,18 +104,38 @@ def main():
     from scripts.audit_banknifty_underlying import read_equity
     from workstation_api.nse_session_policy import BANK_CAS_IDENTITIES
     panel,evidence,drift={},{},[]
+    comparisons,unverified,changed={},{},[]
     for i,old in sorted(ref["source_evidence"].items()):
         if not i.startswith("NSE_EQ:") or old.get("state")!="verified":
             continue
         bars,meta=read_equity(i,start,end)
+        if meta.get("state")=="verified":
+            meta={**meta,"window_fingerprint_v1":window_fingerprint(bars,start,end)}
         evidence[i]=meta
-        if meta.get("state")!="verified" or meta.get("sha256")!=old.get("sha256"):
+        status=compare_revision(old,meta)
+        if meta.get("sha256")!=old.get("sha256") or status=="unverified":
             drift.append(i)
-            continue
-        panel[i]=bars
-    if drift:
-        raise SystemExit("Original source hash/state changed for: "+",".join(drift)+
-                         "; do not compare changed evidence as identical")
+        comparisons[i]={"status":status,"prior_sha256":old.get("sha256"),
+                        "current_sha256":meta.get("sha256"),
+                        "prior_window_fingerprint_v1":old.get("window_fingerprint_v1"),
+                        "current_window_fingerprint_v1":meta.get("window_fingerprint_v1")}
+        if status=="unverified":
+            unverified[i]=meta.get("reason",meta.get("state"))
+        elif status in ("window_changed","legacy_window_unknown"):
+            changed.append(i)
+        else:
+            panel[i]=bars
+        if a.rebaseline and status!="unverified":
+            panel[i]=bars
+    if unverified:
+        raise SystemExit("Unverified original sources (cannot rebaseline): "+str(unverified))
+    if changed and not a.rebaseline:
+        raise SystemExit("Research window changed or legacy interval hash unavailable: "+",".join(changed)+
+                         "; use --rebaseline for a NEW study on the same dates and identities")
+    if not panel:
+        raise SystemExit("No verified original identities in the reference")
+    revision=("rebaselined_verified_inputs" if changed else
+              "same_window_verified" if drift else "unchanged")
     per_identity,per_day=coverage(panel,dates)
     common=select_common(per_identity)
     earlier_only=[i for i,v in per_identity.items()
@@ -111,7 +151,9 @@ def main():
         studies={part:s.study(fixed,days,min_peers=len(common))
                  for part,days in dates.items()}
         state="complete_retrospective"
-    result={"version":1,"state":state,"reference":str(a.reference),
+    result={"version":1,"state":state,"reference_kind":"cohort_audit","reference":str(a.reference),
+        "reference_sha256":sha256(ref_bytes).hexdigest(),"start":start.isoformat(),"end_exclusive":end.isoformat(),
+        "source_revision":revision,"source_window_comparisons":comparisons,
         "broker_orders_enabled":False,"source_hash_drift":drift,
         "source_evidence":evidence,"dates":dates,"min_formation_fraction":MIN_FRACTION,
         "minimum_common_names":MIN_NAMES,"common_identities":common,
@@ -121,6 +163,7 @@ def main():
         "studies":studies,
         "limitations":["Retrospective selection on availability in both already examined windows; not PIT membership or independent validation.",
           "Identical identities and complete formation/control requirements, but different market dates and selected signals.",
+          "A rebaseline uses revised verified inputs; it cannot establish whether legacy in-window observations changed. Equal window fingerprints establish equal normalized observed grids, not equal provider file bytes.",
           "Bank labels are from the reviewed historical bank union, not a current sector or index membership master.",
           "No fill, brokerage, liquidity capacity, account P&L, or competition inference. No imputed data or provider requests."]}
     folder=ROOT/"results"
@@ -129,7 +172,7 @@ def main():
     with path.open("x",encoding="utf-8") as fd:
         json.dump(result,fd,indent=2,allow_nan=False)
     print(json.dumps({k:v for k,v in result.items()
-                      if k not in ("source_evidence","studies","coverage_by_session","dates")}
+                      if k not in ("source_evidence","source_window_comparisons","studies","coverage_by_session","dates")}
                      | {"studies":compact(studies)},indent=2,allow_nan=False))
     print("REPORT",path)
 

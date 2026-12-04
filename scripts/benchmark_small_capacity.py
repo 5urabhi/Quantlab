@@ -26,6 +26,28 @@ def valid_price(x):
     return math.isfinite(float(x)) and float(x) > 0
 
 
+def window_fingerprint(rows, start, end):
+    """Hash the normalized observed input grid, not unrelated file append bytes.
+
+    Include the exact interval, session keys, shape, OHLCV values and missing
+    slots. Canonicalize NaN payloads and signed zero across platforms.
+    This is supplementary to, never a replacement for, raw receipt validation.
+    """
+    from hashlib import sha256
+    import numpy as np
+    left, right = start.isoformat(), end.isoformat()
+    h = sha256(("quantlab-equity-window-v1|" + left + "|" + right + "\n").encode())
+    for day, a in sorted(rows.items()):
+        if not left <= day < right:
+            continue
+        x = np.array(a, dtype="<f8", order="C", copy=True)
+        x[np.isnan(x)] = np.nan
+        x[x == 0] = 0.
+        h.update((json.dumps([day, list(x.shape)], separators=(",", ":")) + "\n").encode())
+        h.update(x.tobytes(order="C"))
+    return h.hexdigest()
+
+
 def signals(panel, day, minute, lookback, min_peers):
     """Causal: only the current completed close and earlier close are used.
     Require the whole observed formation window, not forward-filled prices.
@@ -185,6 +207,8 @@ def main():
     identities=[i for i in equity_ids({}) if i.startswith("NSE_EQ:")]
     for identity in identities:
         rows, meta = read_equity(identity,start,a.end_exclusive)
+        if meta.get("state")=="verified":
+            meta={**meta,"window_fingerprint_v1":window_fingerprint(rows,start,a.end_exclusive)}
         evidence[identity] = meta
         if meta.get("state")=="verified" and rows:
             panel[identity]=rows
