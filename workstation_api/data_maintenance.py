@@ -321,7 +321,7 @@ def _next_schedule(report):
     # existing faster retry policies. New target/configuration/manual wakes
     # remain independent of this bounded idle schedule.
     if (report.get("work_scan_complete") is True and
-        all(v.get("remaining_actionable_windows")==0 for v in index) and
+        all(v.get("has_actionable_windows") is False for v in index) and
         all(v.get("batch_status")=="completed" and
             v.get("retryable_member_session_gaps")==0 for v in equity) and
         ("options" not in sources or option.get("unattempted_requests")==0)):
@@ -508,7 +508,7 @@ def _index_pass(cfg,state,now,stop,progress,should_stop):
         uncovered=[(a,b) for a,b in uncovered if any((a+timedelta(days=i)).weekday()<5 for i in range((b-a).days))]
         missing_observed=sum(not final["days"].get(d) for d in missing)
         remaining,_=_index_plan(final,other,start,stop,identity,state,_now(),limit=1)
-        result[identity]={"remaining_actionable_windows":len(remaining),
+        result[identity]={"has_actionable_windows":bool(remaining),
                           "state":"partial" if provider_rate_limited or errors or uncovered or partial or missing_observed or special_review or final["rejected_receipts"] or final["omitted_receipts"] else "checked",
                           "complete_observed_sessions":complete,"partial_observed_sessions":partial,
                           "special_sessions":special,"special_session_review_required":special_review,
