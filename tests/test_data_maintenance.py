@@ -25,6 +25,21 @@ class MaintenanceTests(TestCase):
         budget=patch.object(m.history_budget,"BUDGET",m.history_budget.HistoryBudget())
         budget.start();self.addCleanup(budget.stop)
 
+    def test_idle_scan_requires_explicit_zero_actionable_work(self):
+        report={"state":"partial","work_scan_complete":True,"sources":{
+            "index":{"INDEX:BANKNIFTY":{"state":"partial","has_actionable_windows":False}},
+            "constituents":{"state":"partial","batch_status":"completed",
+                           "retryable_member_session_gaps":0},
+            "options":{"state":"checked","unattempted_requests":0}}}
+        self.assertEqual(m._next_schedule(report),(m.IDLE_SCAN_RETRY,"no_actionable_repairs"))
+        self.assertEqual(m._next_schedule({**report,"work_scan_complete":False})[0],m.RETRY)
+        report["sources"]["index"]["INDEX:BANKNIFTY"]["has_actionable_windows"]=True
+        self.assertEqual(m._next_schedule(report)[0],m.RETRY)
+        report["sources"]["index"]["INDEX:BANKNIFTY"]["downloaded_windows"]=1
+        report["sources"]["index"]["INDEX:BANKNIFTY"]["uncovered_request_windows"]=1
+        self.assertEqual(m._next_schedule(report)[0],m.PRODUCTIVE_RETRY)
+        self.assertEqual(m._next_schedule({**report,"provider_rate_limited":True})[0],m.RATE_LIMIT_RETRY)
+
     def test_persisted_consent_and_quiet_window(self):
         cfg={**m.DEFAULT,"enabled":True}
         with self.assertRaises(ValueError):
