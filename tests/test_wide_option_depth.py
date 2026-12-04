@@ -183,6 +183,27 @@ class WideDepthContractsTests(TestCase):
         self.assertEqual(counts["source_pairs_below"], 50)
         self.assertIn("45/50 strike pairs verified", counts["rejection_explanations"]["above"])
 
+    def test_disconnected_slot_cannot_inherit_other_socket_freshness(self):
+        now = datetime(2026, 12, 3, 5, 30, tzinfo=timezone.utc)
+        selected = wide.select_full_chain_rotation(chain_fixture(above=2,below=2),auto.DEFAULTS)
+        a,b = [dict(row,socket_index=slot) for row,slot in zip(selected,(0,3))]
+        stamp = (now-timedelta(seconds=1)).isoformat()
+        state = {"connected":True,"connected_socket_indices":[0],"contracts":[a,b],
+                 "received_pairs":2,"observed_by_contract":{a["identity"]:stamp,b["identity"]:stamp},
+                 "observed_sides_by_contract":{b["identity"]:{"bid":stamp,"ask":stamp}},
+                 "latest":{a["identity"]:{"received_utc":stamp},b["identity"]:{"received_utc":stamp}}}
+        with patch.object(auto,"STATE",state),patch.object(auto,"_now",return_value=now), \
+             patch.object(auto,"_market_open",return_value=True), \
+             patch.object(auto,"_config",return_value={**auto.DEFAULTS,"enabled":True}):
+            report=auto.status()
+        self.assertTrue(report["latest"][a["identity"]]["feed_fresh"])
+        self.assertFalse(report["latest"][b["identity"]]["feed_fresh"])
+        self.assertEqual(report["contracts_with_recent_packets"],1)
+        self.assertEqual(report["contract_receipts"][b["identity"]]["socket"],4)
+        self.assertEqual(report["contract_receipts"][b["identity"]]["status"],"socket_not_connected")
+        self.assertEqual([h["socket"] for h in report["socket_health"]],[1,4])
+        self.assertFalse(report["socket_health"][1]["connected"])
+
     def test_packet_receipt_health_is_independent_of_disk_sample_age(self):
         now = datetime(2026, 11, 20, 5, 30, tzinfo=timezone.utc)
         selected = wide.select_atm_contracts(
