@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date,datetime,timedelta,timezone
 from unittest import TestCase
 from workstation_api import banknifty_membership_maintenance as m
 
@@ -24,3 +24,18 @@ class DatedRecoveryTests(TestCase):
         self.assertEqual(minute,{"NSE_EQ:1023":[day]})
         self.assertEqual(daily,{})
         self.assertEqual(unknown,[])
+
+
+    def test_daily_publication_and_old_same_day_retry_marker(self):
+        day="2026-12-02";identity="NSE_EQ:1333"
+        before=datetime(2026,12,2,11,tzinfo=timezone.utc) # 16:30 IST
+        just_before=datetime(2026,12,2,20,29,tzinfo=timezone.utc) # 01:59 IST
+        due=just_before+timedelta(minutes=1)
+        key="daily:"+identity+"|"+day
+        state={"repairs":{key:before.isoformat()}}
+        self.assertFalse(m.daily_publication_due(day,before))
+        self.assertFalse(m.daily_attempt_allowed({},identity,day,just_before))
+        self.assertTrue(m.daily_attempt_allowed(state,identity,day,due))
+        state["repairs"][key]=due.isoformat()
+        self.assertFalse(m.daily_attempt_allowed(state,identity,day,due+timedelta(minutes=1)))
+        self.assertTrue(m.daily_attempt_allowed(state,identity,day,due+timedelta(days=8)))
