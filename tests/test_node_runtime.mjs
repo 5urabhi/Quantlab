@@ -169,3 +169,12 @@ test('Indian market dates ignore the browser host timezone, including midnight a
     assert.equal(result.status,0,tz+': '+result.stderr);
   }
 })
+
+
+test('workstation Vite configuration never watches runtime data or .env',async()=>{
+  const {resolveConfig}=await import('vite')
+  const config=await resolveConfig({root,configFile:join(root,'vite.config.ts')},'serve')
+  assert.equal(config.server.watch,null)
+  assert.equal(config.server.hmr,false)
+  assert.equal(config.server.proxy['/api'].target,'http://127.0.0.1:8765')
+})
